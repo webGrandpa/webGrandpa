@@ -1,0 +1,42 @@
+# Keeps the "Signal" plate honest: once a day, read the contribution calendar,
+# redraw assets/signal-*.svg, and commit only if something changed.
+name: signal
+
+on:
+  schedule:
+    - cron: "23 3 * * *"        # 07:23 in Batumi
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: signal
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1          # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0      # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r design/requirements.txt      # pinned: the same versions draw the same bytes, so an unchanged calendar is no commit
+      - name: Read the contribution calendar
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}      # only a stand-in if the public calendar page cannot be read
+        run: python3 design/fetch_signal.py
+      - name: Redraw the plate
+        run: python3 design/build.py signal
+      - name: Commit if it changed
+        run: |
+          git add design/data/signal.json assets/signal-dark.svg assets/signal-light.svg
+          if git diff --cached --quiet; then
+            echo "nothing new today"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "signal: refresh the contribution calendar"
+          git push

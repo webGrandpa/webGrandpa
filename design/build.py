@@ -3,355 +3,54 @@
 webGrandpa · profile plates
 ===========================
 Generates every visual in ../README.md as a pair of animated SVGs
-(<name>-dark.svg / <name>-light.svg). GitHub picks the right one through
-<picture> + prefers-color-scheme.
+(<name>-dark.svg / <name>-light.svg) — GitHub picks one through <picture> and
+prefers-color-scheme — and then writes README.md itself from the same data.
 
     pip install fonttools brotli
-    python3 design/build.py
+    python3 design/build.py            # all plates + README.md
+    python3 design/build.py hero how   # only these plates
+    python3 design/preview.py          # ../preview.html, to look before pushing
 
-Fonts (SIL OFL, see fonts/) are subset per file and embedded as base64 WOFF2,
-so every plate renders identically and makes zero network requests.
-Copy, projects and colours live in the DATA section at the bottom.
+Copy, projects, links and numbers live in the DATA section at the bottom.
+kit.py holds the engine, scenes.py the illustrations, README.md in this folder the rest.
 """
-import base64
-import io
+import datetime
+import json
 import math
 import os
-import random
-from collections import defaultdict
-from xml.sax.saxutils import escape
+import sys
 
-from fontTools import subset as fts
-from fontTools.ttLib import TTFont
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from kit import (EASE, HALF_N, HALF_W, HOLD, NARROW, SNAP, THEMES, THIRD_N, THIRD_W, WIDE, Doc, arrow_e, arrow_ne, check,
+                 clip_rect, corner_marks, led, mix, n, pills, rule_sweep, tile, tw, wrap)
+import scenes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FONT_DIR = os.path.join(HERE, "fonts")
-OUT = os.path.normpath(os.path.join(HERE, "..", "assets"))
-
-# ─────────────────────────────── palette ───────────────────────────────
-THEMES = {
-    "dark": dict(bg="#0d0d0c", bg2="#12110f", tile="#151411", line="#25221e", line2="#3b352d",
-                 gold="#C9A878", hi="#F1DDB6", lo="#8a7350", ink="#F3EDE3", ink2="#B4AB9D",
-                 ink3="#7C756A", blend="screen", glow=.15),
-    "light": dict(bg="#F6F1E8", bg2="#EFE8DB", tile="#F1EADD", line="#E2D9C9", line2="#CBBEA8",
-                  gold="#8E6B38", hi="#C9A06A", lo="#B49B76", ink="#161411", ink2="#4C463D",
-                  ink3="#857D71", blend="multiply", glow=.17),
-}
-EASE = ".45 0 .55 1"
-SNAP = ".7 0 .2 1"
-HOLD = "0 0 1 1"
-
-
-# ──────────────────────────────── fonts ────────────────────────────────
-class Font:
-    def __init__(self, key, file, fallback):
-        self.key, self.fallback = key, fallback
-        self.path = os.path.join(FONT_DIR, file)
-        tt = TTFont(self.path)
-        self.cmap = tt.getBestCmap()
-        self.hmtx = tt["hmtx"]
-        self.upem = tt["head"].unitsPerEm
-        self.family = f"wg-{key}"
-        self._cache = {}
-
-    def width(self, s, size, ls=0.0):
-        adv = 0
-        for ch in s:
-            g = self.cmap.get(ord(ch))
-            adv += self.hmtx[g][0] if g else self.upem * 0.5
-        return adv / self.upem * size + ls * len(s)
-
-    def b64(self, chars):
-        key = "".join(sorted(chars))
-        if key not in self._cache:
-            opts = fts.Options()
-            opts.flavor = "woff2"
-            font = fts.load_font(self.path, opts)
-            sub = fts.Subsetter(opts)
-            sub.populate(text=key)
-            sub.subset(font)
-            buf = io.BytesIO()
-            fts.save_font(font, buf, opts)
-            self._cache[key] = base64.b64encode(buf.getvalue()).decode("ascii")
-        return self._cache[key]
-
-
-FONTS = {k: Font(k, f, fb) for k, (f, fb) in {
-    "serif": ("instrument-serif-latin-400-normal.woff2", "Georgia, serif"),
-    "serifI": ("instrument-serif-latin-400-italic.woff2", "Georgia, serif"),
-    "sans": ("inter-latin-400-normal.woff2", "Helvetica, Arial, sans-serif"),
-    "sansM": ("inter-latin-500-normal.woff2", "Helvetica, Arial, sans-serif"),
-    "mono": ("jetbrains-mono-latin-400-normal.woff2", "Menlo, Consolas, monospace"),
-    "monoM": ("jetbrains-mono-latin-500-normal.woff2", "Menlo, Consolas, monospace"),
-    "geo": ("noto-serif-georgian-georgian-400-normal.woff2", "serif"),
-}.items()}
-
-
-def tw(s, font, size, ls=0.0):
-    return FONTS[font].width(s, size, ls)
-
-
-def wrap(text, font, size, maxw, ls=0.0):
-    lines, cur = [], ""
-    for word in text.split(" "):
-        trial = f"{cur} {word}".strip()
-        if cur and tw(trial, font, size, ls) > maxw:
-            lines.append(cur)
-            cur = word
-        else:
-            cur = trial
-    lines.append(cur)
-    return lines
-
-
-def n(v):
-    s = f"{v:.1f}"
-    if s.endswith(".0"):
-        s = s[:-2]
-    return "0" if s == "-0" else s
-
-
-def smooth(pts, closed=False):
-    """Catmull-Rom through pts → cubic Bézier path."""
-    N = len(pts)
-    d = [f"M{n(pts[0][0])} {n(pts[0][1])}"]
-    for i in range(N if closed else N - 1):
-        p0 = pts[(i - 1) % N] if (closed or i > 0) else pts[0]
-        p1, p2 = pts[i], pts[(i + 1) % N]
-        p3 = pts[(i + 2) % N] if (closed or i + 2 < N) else pts[-1]
-        c1 = (p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6)
-        c2 = (p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6)
-        d.append(f"C{n(c1[0])} {n(c1[1])} {n(c2[0])} {n(c2[1])} {n(p2[0])} {n(p2[1])}")
-    if closed:
-        d.append("Z")
-    return "".join(d)
-
-
-# ───────────────────────────── svg builder ─────────────────────────────
-class SVG:
-    def __init__(self, name, w, h, theme, title, desc=""):
-        self.name, self.w, self.h, self.theme = name, w, h, theme
-        self.t = THEMES[theme]
-        self.title, self.desc = title, desc or title
-        self.defs, self.body, self.css = [], [], []
-        self.chars = defaultdict(set)
-        self._id = 0
-
-    def uid(self, p="i"):
-        self._id += 1
-        return f"{p}{self._id}"
-
-    def c(self, key):
-        return self.t.get(key, key)
-
-    def add(self, *parts):
-        self.body.extend(parts)
-
-    def d(self, *parts):
-        self.defs.extend(parts)
-
-    def _use(self, font, s):
-        F = FONTS[font]
-        for ch in s:
-            if ch != " " and ord(ch) not in F.cmap:
-                print(f"  ! {self.name}: {font} lacks {ch!r}")
-            self.chars[font].add(ch)
-        return F
-
-    def text(self, x, y, s, font="sans", size=16, fill="ink", anchor=None, ls=0, opacity=None, attrs=""):
-        F = self._use(font, s)
-        a = [f'x="{n(x)}" y="{n(y)}" font-family="{F.family}, {F.fallback}" font-size="{n(size)}" fill="{self.c(fill)}"']
-        if anchor:
-            a.append(f'text-anchor="{anchor}"')
-        if ls:
-            a.append(f'letter-spacing="{ls}"')
-        if opacity is not None:
-            a.append(f'opacity="{opacity}"')
-        if attrs:
-            a.append(attrs)
-        return f'<text {" ".join(a)}>{escape(s)}</text>'
-
-    def rich(self, x, y, parts, font="mono", size=15, ls=0, anchor=None):
-        """parts: [(text, colour)] rendered as tspans on one baseline."""
-        F = FONTS[font]
-        spans = []
-        for s, col in parts:
-            self._use(font, s)
-            spans.append(f'<tspan fill="{self.c(col)}">{escape(s)}</tspan>')
-        a = f'x="{n(x)}" y="{n(y)}" font-family="{F.family}, {F.fallback}" font-size="{n(size)}"'
-        if ls:
-            a += f' letter-spacing="{ls}"'
-        if anchor:
-            a += f' text-anchor="{anchor}"'
-        return f'<text {a} xml:space="preserve">{"".join(spans)}</text>'
-
-    def render(self):
-        faces = "".join(
-            "@font-face{font-family:'%s';src:url(data:font/woff2;base64,%s) format('woff2')}"
-            % (FONTS[k].family, FONTS[k].b64(ch)) for k, ch in sorted(self.chars.items()) if ch)
-        return "\n".join([
-            f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{self.w}" height="{self.h}" '
-            f'viewBox="0 0 {self.w} {self.h}" role="img" aria-labelledby="title desc">',
-            f'<title id="title">{escape(self.title)}</title><desc id="desc">{escape(self.desc)}</desc>',
-            f"<style>{faces}{''.join(self.css)}</style>",
-            f"<defs>{''.join(self.defs)}</defs>",
-            *self.body,
-            "</svg>",
-        ])
-
-
-# ─────────────────────────────── glyphs ────────────────────────────────
-def arrow_ne(x, y, size, color, sw=1.5):
-    return (f'<path d="M{n(x)} {n(y + size)}L{n(x + size)} {n(y)}M{n(x + size * .3)} {n(y)}H{n(x + size)}V{n(y + size * .7)}" '
-            f'stroke="{color}" stroke-width="{sw}" fill="none"/>')
-
-
-def arrow_e(x, y, size, color, sw=1.4):
-    h = size * .32
-    return (f'<path d="M{n(x)} {n(y)}H{n(x + size)}M{n(x + size - h)} {n(y - h)}L{n(x + size)} {n(y)}L{n(x + size - h)} {n(y + h)}" '
-            f'stroke="{color}" stroke-width="{sw}" fill="none"/>')
-
-
-def check(x, y, s, color, sw=1.6):
-    return (f'<path d="M{n(x)} {n(y)}l{n(s * .36)} {n(s * .36)}l{n(s * .64)} {n(-s * .8)}" stroke="{color}" '
-            f'stroke-width="{sw}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>')
-
-
-def led(s, x, y, r=3.2, period=2.4):
-    g = s.c("gold")
-    return (f'<circle cx="{n(x)}" cy="{n(y)}" r="{r}" fill="{g}"/>'
-            f'<circle cx="{n(x)}" cy="{n(y)}" r="{r}" fill="none" stroke="{g}">'
-            f'<animate attributeName="r" values="{r};{r * 4}" dur="{period}s" repeatCount="indefinite"/>'
-            f'<animate attributeName="opacity" values=".8;0" dur="{period}s" repeatCount="indefinite"/></circle>')
-
-
-def plate(s, rx=22, glow=None):
-    t = s.t
-    s.add(f'<rect x=".5" y=".5" width="{s.w - 1}" height="{s.h - 1}" rx="{rx}" fill="{t["bg"]}" stroke="{t["line"]}"/>')
-    clip = s.uid("pc")
-    s.d(f'<clipPath id="{clip}"><rect x="1" y="1" width="{s.w - 2}" height="{s.h - 2}" rx="{rx - 1}"/></clipPath>')
-    if glow:
-        cx, cy, r, k = glow
-        gid = s.uid("gl")
-        s.d(f'<radialGradient id="{gid}" cx="{cx}" cy="{cy}" r="{r}" gradientUnits="userSpaceOnUse">'
-            f'<stop offset="0" stop-color="{t["gold"]}" stop-opacity="{t["glow"] * k:.3f}"/>'
-            f'<stop offset="1" stop-color="{t["gold"]}" stop-opacity="0"/></radialGradient>')
-        s.add(f'<rect x="1" y="1" width="{s.w - 2}" height="{s.h - 2}" rx="{rx - 1}" fill="url(#{gid})"/>')
-    return clip
-
-
-def frame(s, inset=16):
-    """Inner hairline frame with print registration marks."""
-    t = s.t
-    x0, y0, x1, y1 = inset, inset, s.w - inset, s.h - inset
-    s.add(f'<rect x="{x0 + .5}" y="{y0 + .5}" width="{x1 - x0 - 1}" height="{y1 - y0 - 1}" rx="3" fill="none" stroke="{t["line"]}"/>')
-    L = 6
-    s.add('<path d="' + "".join(f"M{x - L} {y + .5}H{x + L}M{x + .5} {y - L}V{y + L}" for x, y in
-                                ((x0, y0), (x1 - 1, y0), (x0, y1 - 1), (x1 - 1, y1 - 1))) +
-          f'" stroke="{t["gold"]}" stroke-opacity=".85"/>')
-
-
-def rule_sweep(s, x0, x1, y, dur=7, seg=64, begin=0):
-    """A short gold segment gliding along a hairline."""
-    g = s.c("gold")
-    return (f'<rect x="{n(x0)}" y="{n(y - .75)}" width="{seg}" height="1.5" fill="{g}" opacity="0">'
-            f'<animate attributeName="x" values="{n(x0)};{n(x1 - seg)};{n(x1 - seg)}" keyTimes="0;.6;1" dur="{dur}s" begin="{begin}s" repeatCount="indefinite" calcMode="spline" keySplines="{EASE};{HOLD}"/>'
-            f'<animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.08;.52;.6;1" dur="{dur}s" begin="{begin}s" repeatCount="indefinite"/></rect>')
-
-
-def pill(s, x, cy, label, size=10.5, ls=1.4, h=24, padx=11):
-    w = tw(label, "mono", size, ls) - ls + padx * 2
-    s.add(f'<rect x="{n(x + .5)}" y="{n(cy - h / 2 + .5)}" width="{n(w - 1)}" height="{h - 1}" rx="{(h - 1) / 2}" '
-          f'fill="none" stroke="{s.t["line2"]}"/>')
-    s.add(s.text(x + padx, cy + size * .36, label, "mono", size, "ink2", ls=ls))
-    return w
-
-
-def waves(s, *, y0, y1, count, seed, amp0, amp1, mask=None, op0=.1, op1=.7, dur=60,
-          period=1200, x0=0, x1=None, breathe=7, sw=1.0, color="gold", step=60, index=0):
-    """Engraving-style flow field: coherent sine stacks drifting sideways and breathing."""
-    x1 = s.w if x1 is None else x1
-    rnd = random.Random(seed)
-    p = [rnd.uniform(0, math.tau) for _ in range(3)]
-    col = s.c(color)
-    out = [f'<g mask="url(#{mask})">' if mask else "<g>"]
-    for i in range(count):
-        f = i / (count - 1)
-        base = y0 + (y1 - y0) * f
-        A = amp0 + (amp1 - amp0) * f
-        pts, x = [], x0
-        while x <= x1 + period + .1:
-            u = math.tau * x / period
-            y = base + A * (math.sin(u + p[0] + f * 1.9) + .45 * math.sin(2 * u + p[1] + f * 3.1)
-                            + .2 * math.sin(3 * u + p[2] - f * 2.3))
-            pts.append((x, y))
-            x += step
-        op = op0 + (op1 - op0) * f ** 1.4
-        w = sw
-        if index and i % index == index - 1:  # contour "index" line, like a survey map
-            op, w = min(1, op + .2), sw * 1.45
-        bob = (f - .5) * breathe * 2
-        out.append(
-            f'<g><animateTransform attributeName="transform" type="translate" values="0 0;0 {n(bob)};0 0" keyTimes="0;.5;1" '
-            f'calcMode="spline" keySplines="{EASE};{EASE}" dur="11s" repeatCount="indefinite"/>'
-            f'<path d="{smooth(pts)}" stroke="{col}" stroke-opacity="{op:.2f}" stroke-width="{w}" fill="none">'
-            f'<animateTransform attributeName="transform" type="translate" from="0 0" to="{-period} 0" dur="{dur}s" '
-            f'repeatCount="indefinite"/></path></g>')
-    out.append("</g>")
-    s.add(*out)
-
-
-def hmask(s, stops):
-    """Horizontal luminance mask: stops = [(offset, 0..1), …]."""
-    m, g = s.uid("m"), s.uid("mg")
-    st = "".join(f'<stop offset="{o}" stop-color="#fff" stop-opacity="{a}"/>' for o, a in stops)
-    s.d(f'<linearGradient id="{g}" x1="0" y1="0" x2="1" y2="0">{st}</linearGradient>'
-        f'<mask id="{m}" maskUnits="userSpaceOnUse" x="0" y="0" width="{s.w}" height="{s.h}">'
-        f'<rect width="{s.w}" height="{s.h}" fill="url(#{g})"/></mask>')
-    return m
+OUT_DIR = os.path.normpath(os.path.join(HERE, "..", "assets"))
 
 
 # ──────────────────────────────── hero ─────────────────────────────────
-def hero(theme):
-    W, H = 1200, 520
-    s = SVG("hero", W, H, theme, "Giorgi Khiladze — frontend developer & designer",
-            "Giorgi Khiladze (გიორგი ხილაძე) — frontend developer and designer in Batumi, Georgia. "
-            "Designed & built artisser.io and fixmob.ge, building SportGen, teaching JavaScript & React at 10x Academy.")
+def name_shimmer(s, span):
+    """Ink gradient with one slow band of light crossing the name."""
     t = s.t
-    clip = plate(s, glow=(960, 420, 640, 1))
-    m = hmask(s, [(.18, 0), (.6, 1)])
-    s.add(f'<g clip-path="url(#{clip})">')
-    waves(s, y0=118, y1=470, count=30, seed=11, amp0=7, amp1=28, mask=m, op0=.05, op1=.72, dur=72, index=5)
-    s.add("</g>")
-    frame(s)
-
-    s.add(s.text(48, 62, "No. 00 — PROFILE", "mono", 11.5, "gold", ls=2.2))
-    lbl = "BATUMI, GEORGIA · UTC+04:00"
-    s.add(s.text(1152, 62, lbl, "mono", 11.5, "ink3", anchor="end", ls=2.2))
-    s.add(led(s, 1152 - tw(lbl, "mono", 11.5, 2.2) - 12, 58))
-    s.add(s.text(0, 0, "41.6168° N · 41.6367° E", "mono", 10.5, "ink3", anchor="middle", ls=3,
-                 attrs='transform="translate(1166 268) rotate(90)"'))
-
     sh = s.uid("sh")
-    s.d(f'<linearGradient id="{sh}" gradientUnits="userSpaceOnUse" x1="-760" y1="0" x2="-160" y2="0">'
+    # the band travels by animating x1/x2: WebKit (Safari) does not animate gradientTransform
+    move = (f'keyTimes="0;.45;1" dur="11s" repeatCount="indefinite" calcMode="spline" keySplines="{EASE};{HOLD}"')
+    s.d(f'<linearGradient id="{sh}" gradientUnits="userSpaceOnUse" x1="{n(-span)}" y1="0" x2="{n(-span * .2)}" y2="0">'
         f'<stop offset="0" stop-color="{t["ink"]}"/><stop offset=".36" stop-color="{t["ink"]}"/>'
         f'<stop offset=".5" stop-color="{t["hi"]}"/><stop offset=".64" stop-color="{t["ink"]}"/>'
         f'<stop offset="1" stop-color="{t["ink"]}"/>'
-        f'<animateTransform attributeName="gradientTransform" type="translate" values="0 0;1600 0;1600 0" '
-        f'keyTimes="0;.45;1" dur="11s" repeatCount="indefinite" calcMode="spline" keySplines="{EASE};{HOLD}"/></linearGradient>')
-    s.add(s.text(42, 200, "Giorgi", "serif", 132, f"url(#{sh})", ls=-1.5))
-    s.add(s.text(42, 310, "Khiladze", "serif", 132, f"url(#{sh})", ls=-1.5))
-    s.add(s.text(50, 356, "გიორგი ხილაძე", "geo", 23, "gold", ls=1.5))
-    s.add(s.text(48, 404, "Frontend developer & designer", "serifI", 32, "ink2"))
+        f'<animate attributeName="x1" values="{n(-span)};{n(span * 1.2)};{n(span * 1.2)}" {move}/>'
+        f'<animate attributeName="x2" values="{n(-span * .2)};{n(span * 2)};{n(span * 2)}" {move}/></linearGradient>')
+    return f"url(#{sh})"
 
-    # status log — rolls through what's happening
-    rows = [("designed + built", "artisser.io"), ("designed + built", "fixmob.ge"),
-            ("building", "SportGen — multi-sport SaaS"), ("teaching", "JavaScript & React @ 10x Academy"),
-            ("obsessed with", "shaders, scroll scenes & clean architecture")]
-    x, y, size, lh, slot, move = 70, 451, 14.5, 30, 3.3, .55
-    s.add(led(s, 52, y - 5, 3))
-    clipid = s.uid("tk")
-    s.d(f'<clipPath id="{clipid}"><rect x="{x - 2}" y="{y - size - 5}" width="1000" height="{size + 11}"/></clipPath>')
+
+def ticker(s, x, y, rows, size, keyw, width, lh=None, slot=3.3, move=.55):
+    """One line of status that rolls through `rows` = [(key, value)]."""
+    t = s.t
+    lh = lh or round(size * 2.1)
+    cid = clip_rect(s, x - 2, y - size - 4, width, size + 10)
     M, T = len(rows), slot * len(rows)
     vals, kts, kss = [], [], []
     for i in range(M):
@@ -360,451 +59,413 @@ def hero(theme):
         kss += [HOLD, SNAP]
     vals.append(f"0 {-M * lh}")
     kts.append(1)
-    g = [f'<g clip-path="url(#{clipid})"><g>',
+    g = [f'<g clip-path="url(#{cid})"><g>',
          f'<animateTransform attributeName="transform" type="translate" values="{";".join(vals)}" '
          f'keyTimes="{";".join(f"{k:.4f}" for k in kts)}" calcMode="spline" keySplines="{";".join(kss)}" '
          f'dur="{T:.2f}s" repeatCount="indefinite"/>']
+    s.note(x - 2, y - size - 4, x - 2 + width, y + 6)          # the visible row; the rows waiting below claim nothing
+    s.quiet += 1
     for i, (k, v) in enumerate(rows + rows[:1]):
-        line = f"{k:<18}{v}"
-        g.append(s.rich(x, y + i * lh, [(f"{k:<18}", "ink3"), (v, "ink")], "mono", size))
-        cw = tw(line, "mono", size)
+        g.append(s.text(x, y + i * lh, k, "mono", size, "ink3"))
+        g.append(s.text(x + keyw, y + i * lh, v, "monoM", size, "ink"))
+        cw = keyw + tw(v, "monoM", size)
+        if cw > width - size:
+            print(f"  ! {s.name}: ticker row too long — {v!r}")
         g.append(f'<rect x="{n(x + cw + 5)}" y="{n(y + i * lh - size * .82)}" width="{n(size * .56)}" height="{n(size * 1.02)}" '
                  f'fill="{t["gold"]}"><animate attributeName="opacity" values="1;0" calcMode="discrete" dur="1.1s" repeatCount="indefinite"/></rect>')
+    s.quiet -= 1
     g.append("</g></g>")
     s.add(*g)
 
-    s.add(s.text(48, 486, "FRONTEND · DESIGN · MOTION · SYSTEMS", "mono", 11, "ink3", ls=2.4))
-    s.add(s.text(1152, 486, "@webGrandpa", "mono", 11, "ink3", anchor="end", ls=1.6))
-    return s
 
+def hero(theme):
+    H = 480
+    doc = Doc("hero", H, theme, "Giorgi Khiladze — frontend developer & designer",
+              "Giorgi Khiladze (გიორგი ხილაძე) — frontend developer and designer in Batumi, Georgia. "
+              + " ".join(f"{k}: {v}." for k, v in NOW))
 
-# ──────────────────────────────── about ────────────────────────────────
-def about(theme):
-    W, H = 1200, 440
-    stats = [("8", "", "Apps in the SportGen ecosystem"),
-             ("30", "", "Criteria in the player evaluation framework"),
-             ("6", "YRS", "Operating critical systems at Batumi Oil Terminal"),
-             ("10", "×", "Explore tenfold for every concept taught")]
-    s = SVG("about", W, H, theme, "I design interfaces — and build everything behind them.",
-            "From GLSL shaders and scroll-driven scenes to Postgres schemas and multi-tenant SaaS architecture. " +
-            "; ".join(f"{a}{b}: {c}" for a, b, c in stats) + ".")
-    t = s.t
-    plate(s, glow=(1150, -40, 760, .7))
-    frame(s)
-    s.add(s.text(48, 62, "FIG. 1 — IN SHORT", "mono", 11.5, "gold", ls=2.2))
-    s.add(s.text(1152, 62, "BATUMI · BLACK SEA COAST", "mono", 11.5, "ink3", anchor="end", ls=2.2))
-    s.add(s.text(44, 150, "I design interfaces — and build", "serif", 62, "ink", ls=-.6))
-    s.add(s.text(44, 214, "everything behind them.", "serifI", 62, "gold", ls=-.6))
-    s.add(s.text(47, 258, "From GLSL shaders and scroll-driven scenes to Postgres schemas and multi-tenant SaaS architecture.",
-                 "sans", 17, "ink2"))
-    s.add(f'<path d="M48 296.5H1152" stroke="{t["line2"]}"/>', rule_sweep(s, 48, 1152, 296.5, dur=9, seg=90))
-    colw = (1152 - 48) / 4
-    for k, (num, unit, label) in enumerate(stats):
-        x = 48 + k * colw + (26 if k else 0)
-        if k:
-            s.add(f'<path d="M{n(48 + k * colw)} 318V408" stroke="{t["line"]}"/>')
-        s.add(s.text(x - 2, 364, num, "serif", 64, "gold", ls=-1))
-        if unit == "×":
-            s.add(s.text(x + tw(num, "serif", 64, -1) + 2, 364, unit, "serif", 46, "gold"))
-        elif unit:
-            s.add(s.text(x + tw(num, "serif", 64, -1) + 4, 364, unit, "mono", 14, "gold", ls=1))
-        for i, L in enumerate(wrap(label.upper(), "mono", 10.5, colw - 44, 1.3)):
-            s.add(s.text(x, 390 + i * 16, L, "mono", 10.5, "ink3", ls=1.3))
-    return s
+    # ── wide
+    s = doc.d
+    scenes.seascape(s, horizon=356, sun_x=636, sun_r=88, bottom=H, fade=(.52, .72), seed=11, count=17, star_k=1.5)
+    s.add(corner_marks(s))
+    s.add(s.label(36, 46, "No. 00 — PROFILE", "gold", 10.5, 1.8, font="monoM"))
+    lbl = "BATUMI, GEORGIA · UTC+04:00"
+    s.add(s.label(810, 46, lbl, "ink2", 10.5, 1.8, anchor="end"))
+    s.add(led(s, 810 - tw(lbl, "mono", 10.5, 1.8) - 12, 42.5, 3))
+    s.add(s.label(810, 63, "41.6168° N · 41.6367° E", "ink3", 9.5, 1.6, anchor="end"))
+    ink = name_shimmer(s, 640)
+    s.add(s.text(30, 152, "Giorgi", "serif", 114, ink, ls=-1.6))
+    s.add(s.text(30, 248, "Khiladze", "serif", 114, ink, ls=-1.6))
+    s.add(s.text(37, 284, "გიორგი ხილაძე", "geo", 19, "gold", ls=1.2))
+    s.add(s.text(36, 327, "Frontend developer & designer", "serifI", 31, "ink2"))
+    s.add(led(s, 41, 399.5, 3))
+    ticker(s, 58, 404, NOW, 13.5, 84, 440)
+    s.add(s.label(36, 450, "FRONTEND · DESIGN · MOTION · SYSTEMS", "ink3", 10.5, 2.2))
+
+    # ── narrow
+    s = doc.m
+    scenes.seascape(s, horizon=352, sun_x=226, sun_r=60, bottom=H, fade=(0, .34), seed=11, count=14, glitter=24, gulls=False,
+                    ring_fade=(282, 326), star_k=1.6)
+    s.add(s.label(20, 34, "No. 00 — PROFILE", "gold", 9.5, 1.6, font="monoM"))
+    s.add(s.label(300, 34, "BATUMI · GE", "ink2", 9.5, 1.6, anchor="end"))
+    s.add(led(s, 300 - tw("BATUMI · GE", "mono", 9.5, 1.6) - 10, 30.5, 2.6))
+    ink = name_shimmer(s, 300)
+    s.add(s.text(17, 106, "Giorgi", "serif", 76, ink, ls=-1))
+    s.add(s.text(17, 170, "Khiladze", "serif", 76, ink, ls=-1))
+    s.add(s.text(21, 198, "გიორგი ხილაძე", "geo", 15, "gold", ls=1))
+    s.add(s.text(20, 232, "Frontend developer & designer", "serifI", 22, "ink2"))
+    s.add(led(s, 24, 265.5, 2.6))
+    ticker(s, 36, 269, NOW_SHORT, 10.5, 0, 268)
+    return doc
+
 
 
 # ─────────────────────────────── headers ───────────────────────────────
 def header(theme, key, num, title, meta):
-    W, H = 1200, 112
-    s = SVG(f"h-{key}", W, H, theme, f"{num} — {title}")
+    """Section header — no plate, it sits straight on GitHub's page."""
+    doc = Doc(f"h-{key}", 72, theme, f"{num} — {title}", plate=False)
+    t = doc.t
+    s = doc.d
+    s.add(s.text(1, 49, num, "monoM", 12.5, "gold", ls=1))
+    s.add(s.text(33, 55, title, "serif", 46, "ink", ls=-.5))
+    x0 = 33 + tw(title, "serif", 46, -.5) + 22
+    s.add(f'<path d="M{n(x0)} 40.5H{WIDE - 9}" stroke="{t["line2"]}"/>')
+    s.add(f'<rect x="{WIDE - 7}" y="37" width="6" height="7" fill="{t["gold"]}"/>')
+    s.add(rule_sweep(s, x0, WIDE - 10, 40.5, dur=8, seg=64))
+    s.add(s.label(WIDE - 1, 27, meta, "ink3", 10, 1.8, anchor="end"))
+    s = doc.m
+    s.add(s.text(1, 46, num, "monoM", 11, "gold", ls=.8))
+    s.add(s.text(26, 52, title, "serif", 38, "ink", ls=-.4))
+    x0 = 26 + tw(title, "serif", 38, -.4) + 14
+    if x0 < NARROW - 30:
+        s.add(f'<path d="M{n(x0)} 38.5H{NARROW - 8}" stroke="{t["line2"]}"/>')
+        s.add(f'<rect x="{NARROW - 6}" y="35.5" width="5" height="6" fill="{t["gold"]}"/>')
+        s.add(rule_sweep(s, x0, NARROW - 9, 38.5, dur=8, seg=30))
+    return doc
+
+
+# ──────────────────────────────── about ────────────────────────────────
+def stat_glyph(s, i, x, y):
+    """40×28 animated mark for each number."""
     t = s.t
-    s.add(s.text(2, 72, num, "mono", 14, "gold", ls=1))
-    s.add(s.text(42, 82, title, "serif", 56, "ink", ls=-.6))
-    x0 = 42 + tw(title, "serif", 56, -.6) + 28
-    s.add(f'<path d="M{n(x0)} 68.5H{W - 2}" stroke="{t["line2"]}"/>')
-    s.add(f'<rect x="{W - 8}" y="65" width="6" height="7" fill="{t["gold"]}"/>')
-    s.add(rule_sweep(s, x0, W - 12, 68.5, dur=8, seg=72))
-    s.add(s.text(W - 2, 52, meta, "mono", 11.5, "ink3", anchor="end", ls=2.2))
-    return s
+    g, l2 = t["gold"], t["line3"]
+    out = []
+    if i == 0:      # eight apps
+        for k in range(8):
+            cx, cy = x + (k % 4) * 10, y + 6 + (k // 4) * 11
+            out.append(f'<rect x="{cx}" y="{cy}" width="7" height="7" rx="1.5" fill="{l2}"><animate attributeName="fill" '
+                       f'values="{l2};{g};{l2};{l2}" keyTimes="0;.08;.3;1" dur="4.8s" begin="{k * .22:.2f}s" repeatCount="indefinite"/></rect>')
+    elif i == 1:    # nine agents, nine bars
+        for k in range(9):
+            cx, cy = x + (k % 3) * 13, y + 2 + (k // 3) * 9
+            w = (5, 9, 7, 10, 4, 8, 6, 9, 10)[k]
+            out.append(f'<rect x="{cx}" y="{cy}" width="10" height="3" rx="1.5" fill="{l2}"/>'
+                       f'<rect x="{cx}" y="{cy}" width="{w}" height="3" rx="1.5" fill="{g}"><animate attributeName="width" '
+                       f'values="1;{w};{w};1" keyTimes="0;.45;.9;1" dur="{4 + k * .3:.1f}s" repeatCount="indefinite"/></rect>')
+    elif i == 2:    # six years on shift
+        for k in range(6):
+            cx = x + k * 7
+            out.append(f'<rect x="{cx}" y="{y + 4}" width="4" height="20" rx="1" fill="{l2}"><animate attributeName="fill" '
+                       f'values="{l2};{g};{g}" keyTimes="0;.1;1" dur="6s" begin="{k * .5:.1f}s" repeatCount="indefinite" calcMode="discrete"/>'
+                       f'<animate attributeName="fill" values="{g};{l2}" keyTimes="0;1" dur=".01s" begin="0s" fill="freeze"/></rect>')
+    else:           # tenfold
+        for k in range(10):
+            cx, cy = x + 2 + (k % 5) * 8, y + 8 + (k // 5) * 10
+            out.append(f'<circle cx="{cx}" cy="{cy}" r="2.4" fill="{l2}"><animate attributeName="fill" values="{g};{l2};{l2}" '
+                       f'keyTimes="0;.3;1" dur="3.4s" begin="{k * .18:.2f}s" repeatCount="indefinite"/></circle>')
+    return "".join(out)
+
+
+def seal(s, cx, cy, r):
+    """A slowly turning stamp: the craft in a ring, initials in the middle."""
+    t = s.t
+    pid = s.uid("sl")
+    txt = "FRONTEND · DESIGN · MOTION · SYSTEMS · BATUMI · "
+    s.d(f'<path id="{pid}" d="M{n(cx)} {n(cy)}m{-r} 0a{r} {r} 0 1 1 {2 * r} 0a{r} {r} 0 1 1 {-2 * r} 0"/>')
+    size = 8.6
+    ls = (math.tau * r - tw(txt, "monoM", size)) / len(txt)
+    F = s._use("monoM", txt)
+    return (f'<circle cx="{n(cx)}" cy="{n(cy)}" r="{n(r + 13)}" fill="none" stroke="{t["line2"]}"/>'
+            f'<circle cx="{n(cx)}" cy="{n(cy)}" r="{n(r - 10)}" fill="none" stroke="{t["line2"]}" stroke-dasharray="1.5 5" stroke-linecap="round"/>'
+            f'<g><animateTransform attributeName="transform" type="rotate" from="0 {n(cx)} {n(cy)}" to="360 {n(cx)} {n(cy)}" dur="48s" repeatCount="indefinite"/>'
+            f'<text font-family="{F.family}, {F.fallback}" font-size="{size}" fill="{t["ink3"]}" letter-spacing="{ls:.3f}">'
+            f'<textPath xlink:href="#{pid}">{txt}</textPath></text></g>'
+            + s.text(cx, cy + 15, "gk", "serifI", 46, "gold", anchor="middle", ls=-1))
+
+
+def stats_text():
+    return "; ".join(f"{a}{'×' if b == '×' else (' ' + b if b else '')} {c}" for a, b, c in STATS)
+
+
+def about(theme):
+    H = 432
+    doc = Doc("about", H, theme, "I design interfaces — and build everything behind them.",
+              ABOUT_BODY + " " + stats_text() + ".", glow=(.96, -.05, .7, .7))
+    # ── wide
+    s = doc.d
+    s.add(s.label(36, 50, "FIG. 1 — IN SHORT", "gold", 10.5, 1.8, font="monoM"))
+    s.add(s.text(33, 124, "I design interfaces — and build", "serif", 54, "ink", ls=-.6))
+    s.add(s.text(33, 180, "everything behind them.", "serifI", 54, "gold", ls=-.6))
+    s.add(s.text(36, 220, ABOUT_BODY, "sans", 15, "ink2"))
+    s.add(seal(s, 744, 136, 46))
+    tw_, th_, gap = (774 - 3 * 10) / 4, 150, 10
+    for i, (num, unit, label) in enumerate(STATS):
+        x, y = 36 + i * (tw_ + gap), 252
+        s.add(tile(s, x, y, tw_, th_, 14))
+        s.add(stat_glyph(s, i, x + tw_ - 56, y + 20))
+        s.add(s.text(x + 16, y + 78, num, "serif", 66, "gold", ls=-1))
+        nx = x + 16 + tw(num, "serif", 66, -1)
+        if unit == "×":
+            s.add(s.text(nx + 3, y + 78, unit, "serif", 44, "gold"))
+        elif unit:
+            s.add(s.text(nx + 6, y + 78, unit.upper(), "monoM", 12, "gold", ls=1))
+        for j, L in enumerate(wrap(label.upper(), "mono", 9.5, tw_ - 30, 1.1)[:3]):
+            s.add(s.label(x + 18, y + 104 + j * 15, L, "ink3", 9.5, 1.1))
+    # ── narrow
+    s = doc.m
+    s.add(s.label(20, 34, "FIG. 1 — IN SHORT", "gold", 9.5, 1.6, font="monoM"))
+    s.add(s.text(18, 78, "I design interfaces —", "serif", 32, "ink", ls=-.4))
+    s.add(s.text(18, 112, "and build", "serif", 32, "ink", ls=-.4))
+    s.add(s.text(18 + tw("and build ", "serif", 32, -.4), 112, "everything", "serifI", 32, "gold", ls=-.4))
+    s.add(s.text(18, 146, "behind them.", "serifI", 32, "gold", ls=-.4))
+    s.para(20, 174, ABOUT_BODY, "sans", 13, "ink2", 282, 19, maxlines=3)
+    tw_, th_, gap = (280 - 8) / 2, 92, 8
+    for i, (num, unit, label) in enumerate(STATS):
+        x, y = 20 + (i % 2) * (tw_ + gap), 232 + (i // 2) * (th_ + gap)
+        s.add(tile(s, x, y, tw_, th_, 12))
+        s.add(s.text(x + 11, y + 46, num, "serif", 44, "gold", ls=-.8))
+        nx = x + 11 + tw(num, "serif", 44, -.8)
+        if unit == "×":
+            s.add(s.text(nx + 2, y + 46, unit, "serif", 30, "gold"))
+        elif unit:
+            s.add(s.text(nx + 5, y + 46, unit.upper(), "monoM", 10, "gold", ls=.8))
+        for j, L in enumerate(wrap(STATS_SHORT[i].upper(), "mono", 8.6, tw_ - 20, .7)[:3]):
+            s.add(s.label(x + 12, y + 63 + j * 12, L, "ink3", 8.6, .7))
+    return doc
+
+
+# ─────────────────────────────── features ──────────────────────────────
+def feature(theme, key, d):
+    """A full-width project plate: words on one side, a living vignette on the other."""
+    H = 440
+    doc = Doc(f"card-{key}", H, theme, f'{d["title"]} — {d["tagline"]}',
+              f'{d["title"]}: {d["tagline"]} {d.get("extra", "")} Built with {", ".join(d["tags"])}.',
+              glow=d.get("glow"))
+    t = doc.t
+    flip = d.get("flip", False)
+
+    # ── wide
+    s = doc.d
+    TX, TW_, VW, VH = (450, 360, 372, 368) if flip else (36, 360, 372, 368)
+    VX = 36 if flip else 846 - 36 - VW
+    d["visual"](s, VX, 36, VW, VH, False)
+    s.add(s.label(TX, 53, d["no"], "gold", 10.5, 1.7, font="monoM"))
+    if d.get("status"):
+        sx = TX + tw(d["no"], "monoM", 10.5, 1.7) + 14
+        s.add(led(s, sx + 2, 49.5, 2.6))
+        s.add(s.label(sx + 15, 53, d["status"], "ink2", 9.5, 1.5))
+    s.add(s.text(TX + TW_ - 17, 53, d["domain"], "mono", 11, "gold", anchor="end", ls=.5))
+    s.add(arrow_ne(TX + TW_ - 10.5, 43.5, 9.5, t["gold"], 1.4))
+    s.add(s.text(TX - 3, 121, d["title"], "serif", 64, "ink", ls=-.8))
+    if d.get("aka"):
+        s.add(s.rich(TX + tw(d["title"], "serif", 64, -.8) + 12, 121, d["aka"], "serifI", 17))
+    s.add(s.label(TX, 146, d["role"], "ink3", 10, 1.6))
+    y = s.para(TX, 177, d["tagline"], "sans", 15, "ink2", TW_ - 4, 23, maxlines=4)
+    d["detail"](s, TX, max(y + 2, 262), TW_)
+    pills(s, TX, 397, d["tags"], TX + TW_ + 6)
+
+    # ── narrow
+    s = doc.m
+    d["visual"](s, 20, 20, 280, 172, True)
+    s.add(s.rich(20, 217, [(d["no"], "gold"), (f'  —  {d["role_short"]}', "ink3")], "monoM", 9.5, ls=1.4))
+    s.add(arrow_ne(291, 208.5, 8.5, t["gold"], 1.4))
+    s.add(s.text(18, 258, d["title"], "serif", 42, "ink", ls=-.5))
+    if d.get("aka"):
+        s.add(s.rich(18 + tw(d["title"], "serif", 42, -.5) + 9, 258, d["aka"], "serifI", 14))
+    y = s.para(20, 283, d["tagline"], "sans", 13.5, "ink2", 282, 20, maxlines=5)
+    lm = d.get("line_m", [])
+    if lm and y <= 384 - 12.5 * (len(lm) - 1):
+        for i, L in enumerate(lm):
+            s.add(s.label(20, 388 - 12.5 * (len(lm) - 1 - i), L, "gold", 8.8, .9))
+    pills(s, 20, 411, d["tags_m"], 304, size=9.5, ls=1, padx=8, h=21)
+    return doc
+
+
+def detail_sportgen(s, x, y, w):
+    """Eight apps, each with its platform glyph and who it is for; they light up in turn."""
+    t = s.t
+    apps = SPORTGEN["apps"]
+    cw, ch, gap = (w - 3 * 6) / 4, 38, 6
+    for i, (name, who, mobile) in enumerate(apps):
+        cx, cy = x + (i % 4) * (cw + gap), y + (i // 4) * (ch + gap)
+        a = (f'<animate attributeName="stroke" values="{t["line2"]};{t["gold"]};{t["line2"]};{t["line2"]}" keyTimes="0;.06;.22;1" '
+             f'dur="6.4s" begin="{i * .32:.2f}s" repeatCount="indefinite"/>')
+        s.add(f'<rect x="{n(cx + .5)}" y="{n(cy + .5)}" width="{n(cw - 1)}" height="{ch - 1}" rx="8" fill="{t["bg2"]}" stroke="{t["line2"]}">{a}</rect>')
+        gx, gy = cx + 8, cy + ch / 2
+        if mobile:
+            s.add(f'<rect x="{n(gx + 2)}" y="{n(gy - 8)}" width="9" height="16" rx="2.4" fill="none" stroke="{t["gold"]}" stroke-width="1.2"/>'
+                  f'<path d="M{n(gx + 5)} {n(gy + 5)}h3" stroke="{t["gold"]}" stroke-width="1.2" stroke-linecap="round"/>')
+        else:
+            s.add(f'<rect x="{n(gx)}" y="{n(gy - 6.5)}" width="14" height="11" rx="2" fill="none" stroke="{t["gold"]}" stroke-width="1.2"/>'
+                  f'<path d="M{n(gx)} {n(gy - 3)}h14M{n(gx + 4)} {n(gy + 7.5)}h6" stroke="{t["gold"]}" stroke-width="1.2" stroke-linecap="round"/>')
+        s.add(s.text(cx + 28, cy + 16.5, name, "monoM", 10.5, "ink", ls=.8))
+        s.add(s.text(cx + 28, cy + 28.5, who, "mono", 7.8, "ink3"))
+    s.add(s.label(x, y + 2 * ch + gap + 16, "6 WEB · NEXT.JS", "ink3", 9, 1.3))
+    s.add(s.label(x + w, y + 2 * ch + gap + 16, "2 MOBILE · EXPO / REACT NATIVE", "ink3", 9, 1.3, anchor="end"))
+
+
+def visual_sportgen(s, x, y, w, h, compact):
+    if compact:
+        scenes.sportgen_radar(s, x + w / 2, y + h / 2 + 2, 60, compact=True)
+    else:
+        scenes.sportgen_panel(s, x, y, w, h)
+
+
+def detail_kvali(s, x, y, w):
+    """Nine agents as chips, and the one command that starts it."""
+    t = s.t
+    rows = [["Claude Code", "Codex", "Gemini CLI", "Antigravity", "Copilot"],
+            ["Cline", "Roo Code", "Kilo Code", "OpenCode", "AGENTS.md"]]
+    for r, row in enumerate(rows):
+        cx = x
+        for name in row:
+            agent = name != "AGENTS.md"                  # the last chip is a convention, not an agent
+            cwid = tw(name, "sansM", 10) + (22 if agent else 16)
+            s.add(f'<rect x="{n(cx + .5)}" y="{n(y + r * 28 + .5)}" width="{n(cwid - 1)}" height="21" rx="10.5" fill="{t["bg2"]}" stroke="{t["line2"]}"/>')
+            if agent:
+                s.add(f'<circle cx="{n(cx + 10)}" cy="{n(y + r * 28 + 11)}" r="2.6" fill="{t["gold"]}"/>')
+            s.add(s.text(cx + (17 if agent else 8), y + r * 28 + 14.6, name, "sansM", 10, "ink2" if agent else "ink3"))
+            cx += cwid + 5
+        if cx - 5 > x + w + 4:
+            print(f"  ! card-kvali: agent row {r} overflows ({cx - x:.0f} > {w})")
+    by = y + 64
+    cmd = "npx @kvali/cli"
+    bw = tw("$ " + cmd, "mono", 12.5) + 40
+    s.add(f'<rect x="{n(x + .5)}" y="{n(by + .5)}" width="{n(bw)}" height="31" rx="8" fill="{t["sunk"]}" stroke="{t["line2"]}"/>')
+    s.add(s.rich(x + 13, by + 20.5, [("$ ", "gold"), (cmd, "ink")], "mono", 12.5))
+    s.add(f'<rect x="{n(x + 13 + tw("$ " + cmd, "mono", 12.5) + 4)}" y="{n(by + 9.5)}" width="7" height="13" fill="{t["gold"]}">'
+          f'<animate attributeName="opacity" values="1;0" calcMode="discrete" dur="1.1s" repeatCount="indefinite"/></rect>')
+    s.add(s.text(x + bw + 14, by + 14.5, "or search “Kvali”", "sans", 11, "ink3"))
+    s.add(s.text(x + bw + 14, by + 28, "in your editor’s Extensions", "sans", 11, "ink3"))
+
+
+def visual_kvali(s, x, y, w, h, compact):
+    if compact:
+        scenes.kvali_panel(s, x, y + 11, w, 150, compact=True)
+    else:
+        scenes.kvali_panel(s, x, y, w, h)
+
+
+def facts(rows):
+    def draw(s, x, y, w):
+        t = s.t
+        for i, row in enumerate(rows):
+            yy = y + 6 + i * 25
+            s.add(check(x + 1, yy - 1, 9, t["gold"], 1.6))
+            s.add(s.text(x + 20, yy + 3.5, row, "sans", 13, "ink2"))
+            if tw(row, "sans", 13) > w - 20:
+                print(f"  ! fact too long: {row!r}")
+    return draw
+
+
+def visual_zoy(s, x, y, w, h, compact):
+    scenes.zoy_playroom(s, x, y, w, h, compact)
+
 
 
 # ─────────────────────────────── cards ─────────────────────────────────
 def card(theme, key, d):
-    W, H = 600, 450
-    s = SVG(f"card-{key}", W, H, theme, f'{d["title"]} — {d["tagline"]}',
-            f'{d["title"]}: {d["tagline"]} Built with {", ".join(d["tags"])}.')
-    t = s.t
-    plate(s, rx=20)
-    VX, VY, VW, VH = 16, 16, 568, 258
-    vc = s.uid("vc")
-    s.d(f'<clipPath id="{vc}"><rect x="{VX}" y="{VY}" width="{VW}" height="{VH}" rx="12"/></clipPath>')
-    s.add(f'<rect x="{VX + .5}" y="{VY + .5}" width="{VW - 1}" height="{VH - 1}" rx="12" fill="{t["bg2"]}" stroke="{t["line"]}"/>')
+    """A half-width project card: picture on top, words below. Narrow layout for phones."""
+    H = 372
+    doc = Doc(f"card-{key}", H, theme, f'{d["title"]} — {d["tagline"]}',
+              f'{d["title"]}: {d["tagline"]} Built with {", ".join(d["tags"])}.', wide=HALF_W, narrow=HALF_N, rx=18)
+    t = doc.t
+
+    # ── wide
+    s = doc.d
+    VX, VY, VW, VH = 14, 14, HALF_W - 28, 196
+    vc = clip_rect(s, VX, VY, VW, VH, 12)
+    s.add(tile(s, VX, VY, VW, VH, 12))
     s.add(f'<g clip-path="url(#{vc})">')
-    d["illus"](s, VX, VY, VW, VH)
+    d["illus"](s, VX, VY, VW, VH, False)
     s.add("</g>")
-    s.add(s.text(VX + 18, VY + 30, d["label"], "mono", 10.5, "ink3", ls=1.8))
-    s.add(arrow_ne(VX + VW - 31, VY + 17, 12, t["gold"]))
-    s.add(s.text(33, 336, d["title"], "serif", 50, "ink", ls=-.5))
-    s.add(s.text(566, 336, d["domain"], "mono", 12, "gold", anchor="end", ls=1))
-    for i, L in enumerate(wrap(d["tagline"], "sans", 15.5, 528)[:2]):
-        s.add(s.text(35, 366 + i * 22, L, "sans", 15.5, "ink2"))
-    x = 35
-    for tag in d["tags"]:
-        x += pill(s, x, 420, tag) + 8
-    return s
+    s.add(s.label(27, 236, d["label"], "ink3", 9.5, 1.6))
+    s.add(s.text(HALF_W - 43, 236, d["domain"], "mono", 10.5, "gold", anchor="end", ls=.5))
+    s.add(arrow_ne(HALF_W - 36.5, 227, 9, t["gold"], 1.4))
+    s.add(s.text(25, 275, d["title"], "serif", 38, "ink", ls=-.4))
+    s.para(27, 299, d["tagline"], "sans", 13.5, "ink2", HALF_W - 54, 20, maxlines=2)
+    pills(s, 27, 347, d["tags"], HALF_W - 22, size=9.5, ls=1.1, padx=9, h=21)
 
-
-def mini(theme, key, d):
-    W, H = 600, 230
-    s = SVG(f"mini-{key}", W, H, theme, f'{d["title"]} — {d["tagline"]}',
-            f'{d["title"]}: {d["tagline"]} Built with {", ".join(d["tags"])}.')
-    t = s.t
-    plate(s, rx=20)
-    GX, GY, GW, GH = 432, 16, 152, 198
-    gc = s.uid("gc")
-    s.d(f'<clipPath id="{gc}"><rect x="{GX}" y="{GY}" width="{GW}" height="{GH}" rx="12"/></clipPath>')
-    s.add(f'<rect x="{GX + .5}" y="{GY + .5}" width="{GW - 1}" height="{GH - 1}" rx="12" fill="{t["bg2"]}" stroke="{t["line"]}"/>')
-    s.add(f'<g clip-path="url(#{gc})">')
-    d["illus"](s, GX, GY, GW, GH)
+    # ── narrow
+    s = doc.m
+    VX, VY, VW, VH = 8, 8, HALF_N - 16, 184
+    vc = clip_rect(s, VX, VY, VW, VH, 10)
+    s.add(tile(s, VX, VY, VW, VH, 10))
+    s.add(f'<g clip-path="url(#{vc})">')
+    d["illus"](s, VX, VY, VW, VH, True)
     s.add("</g>")
-    s.add(arrow_ne(GX + GW - 29, GY + 15, 11, t["gold"]))
-    s.add(s.text(32, 50, d["label"], "mono", 10.5, "ink3", ls=1.8))
-    s.add(s.text(30, 104, d["title"], "serif", 44, "ink", ls=-.4))
-    for i, L in enumerate(wrap(d["tagline"], "sans", 15, 380)[:2]):
-        s.add(s.text(32, 136 + i * 21, L, "sans", 15, "ink2"))
-    x = 32
-    for tag in d["tags"]:
-        x += pill(s, x, 194, tag) + 8
-    if x > GX:
-        print(f"  ! mini-{key}: tags overflow ({x:.0f}px)")
-    return s
+    size = 27 if tw(d["title"], "serif", 27, -.3) < HALF_N - 26 else 23
+    s.add(s.text(12, 227, d["title"], "serif", size, "ink", ls=-.3))
+    s.para(13, 248, d.get("tagline_m", d["tagline"]), "sans", 12.2, "ink2", HALF_N - 24, 17.5, maxlines=5)
+    s.add(s.text(13, 355, d["domain"], "mono", 9.5, "gold", ls=.3))
+    s.add(arrow_ne(HALF_N - 21, 346.5, 8, t["gold"], 1.3))
+    return doc
 
 
-# ─────────────────────────── illustrations ─────────────────────────────
-def illus_artisser(s, VX, VY, VW, VH):
-    """A starling murmuration: one flock, no leader, folding along a figure-eight."""
-    t = s.t
-    cx, cy = VX + VW / 2 + 10, VY + VH / 2 + 4
-    a, b = 206, 140
-    pts = [(cx + a * math.sin(th), cy + b * math.sin(th) * math.cos(th))
-           for th in (math.tau * k / 72 for k in range(72))]
-    d = smooth(pts, closed=True)
-    fp = s.uid("fp")
-    s.add(f'<path id="{fp}" d="{d}" fill="none" stroke="{t["line2"]}" stroke-dasharray="1.5 7"/>')
-    rnd = random.Random(7)
-    dur = 16
-    for _ in range(170):
-        lag = rnd.random() ** 1.25 * 2.1
-        rho, phi = math.sqrt(rnd.random()), rnd.uniform(0, math.tau)
-        ox, oy = 15 * rho * math.cos(phi), 10 * rho * math.sin(phi)
-        r = rnd.uniform(.85, 1.6) if rnd.random() < .85 else rnd.uniform(1.6, 2.2)
-        col = t["gold"] if rnd.random() < .2 else t["ink"]
-        s.add(f'<g><animateTransform attributeName="transform" type="translate" '
-              f'values="{n(ox)} {n(oy)};{n(ox * 1.8)} {n(oy * .55)};{n(ox * .65)} {n(oy * 1.6)};{n(ox)} {n(oy)}" '
-              f'keyTimes="0;.33;.66;1" calcMode="spline" keySplines="{EASE};{EASE};{EASE}" dur="7s" repeatCount="indefinite"/>'
-              f'<circle r="{n(r)}" fill="{col}" opacity="{rnd.uniform(.5, 1):.2f}">'
-              f'<animateMotion dur="{dur}s" begin="-{lag:.2f}s" repeatCount="indefinite"><mpath xlink:href="#{fp}"/></animateMotion></circle></g>')
-    s.add(s.text(VX + 18, VY + VH - 18, "MURMURATION · n = 170 · NO LEADER", "mono", 10, "ink3", ls=1.6))
+# ─────────────────────────────── bench ─────────────────────────────────
+def bench(theme):
+    """What is still being built — three items, each with a bar that has not arrived yet."""
+    H = 250
+    doc = Doc("bench", H, theme, "In progress — " + ", ".join(b["title"] for b in BENCH),
+              " ".join(f'{b["title"]}: {b["body"]} ({", ".join(b["stack"])})' for b in BENCH))
+    t = doc.t
 
+    def bar(s, x, y, w, i):
+        seg = w * .34
+        cid = clip_rect(s, x, y - 2, w, 4, 2)
+        return (f'<rect x="{n(x)}" y="{n(y - 1.5)}" width="{n(w)}" height="3" rx="1.5" fill="{t["line2"]}"/>'
+                f'<g clip-path="url(#{cid})"><rect x="{n(x - seg)}" y="{n(y - 1.5)}" width="{n(seg)}" height="3" rx="1.5" fill="{t["gold"]}">'
+                f'<animate attributeName="x" values="{n(x - seg)};{n(x + w)}" dur="{2.6 + i * .5:.1f}s" repeatCount="indefinite" '
+                f'calcMode="spline" keyTimes="0;1" keySplines="{EASE}"/></rect></g>')
 
-def illus_fixmob(s, VX, VY, VW, VH):
-    """Exploded phone anatomy — layers separate, get diagnosed, snap back."""
-    t = s.t
-    cx, cy, sc = VX + 196, VY + 178, .8
-    iso = "matrix(.866 .5 -.866 .5 0 0)"
-    ns = 'vector-effect="non-scaling-stroke"'
-    body = "x=\"-45\" y=\"-90\" width=\"90\" height=\"180\" rx=\"14\""
-    dg = s.uid("dg")
-    s.d(f'<linearGradient id="{dg}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{t["gold"]}" stop-opacity=".34"/>'
-        f'<stop offset="1" stop-color="{t["gold"]}" stop-opacity=".04"/></linearGradient>')
-    layers = [
-        ("BACK COVER", f'<rect {body} fill="{t["tile"]}" stroke="{t["line2"]}" {ns}/>'
-                       f'<rect x="-37" y="-82" width="32" height="32" rx="9" fill="none" stroke="{t["ink3"]}" {ns}/>'
-                       f'<circle cx="-28" cy="-73" r="5" fill="none" stroke="{t["ink3"]}" {ns}/>'
-                       f'<circle cx="-14" cy="-73" r="5" fill="none" stroke="{t["ink3"]}" {ns}/>'
-                       f'<circle cx="-28" cy="-59" r="5" fill="none" stroke="{t["ink3"]}" {ns}/>'),
-        ("BOARD + BATTERY", f'<rect x="-38" y="-84" width="76" height="70" rx="6" fill="none" stroke="{t["line2"]}" {ns}/>'
-                            f'<rect x="-26" y="-72" width="22" height="22" rx="2" fill="none" stroke="{t["gold"]}" {ns}/>'
-                            f'<rect x="6" y="-74" width="20" height="12" rx="2" fill="none" stroke="{t["ink3"]}" {ns}/>'
-                            f'<rect x="8" y="-56" width="18" height="10" rx="2" fill="none" stroke="{t["ink3"]}" {ns}/>'
-                            f'<path d="M-4 -61H6M-15 -50V-30M16 -46V-30H-15" fill="none" stroke="{t["line2"]}" {ns}/>'
-                            f'<rect x="-34" y="-6" width="68" height="88" rx="7" fill="{t["gold"]}" fill-opacity=".07" stroke="{t["lo"]}" {ns}/>'
-                            f'<path d="M-6 36H6M0 30V42" stroke="{t["lo"]}" {ns}/>'),
-        ("FRAME", f'<rect {body} fill="none" stroke="{t["ink3"]}" {ns}/>'
-                  f'<rect x="-40" y="-85" width="80" height="170" rx="10" fill="none" stroke="{t["line2"]}" {ns}/>'),
-        ("DISPLAY", f'<rect x="-42" y="-87" width="84" height="174" rx="11" fill="url(#{dg})" stroke="{t["line2"]}" {ns}/>'
-                    f'<rect x="-30" y="-74" width="34" height="5" rx="2.5" fill="{t["ink3"]}" opacity=".5"/>'
-                    f'<rect x="-30" y="-60" width="60" height="38" rx="5" fill="{t["gold"]}" opacity=".18"/>'
-                    f'<rect x="-30" y="-14" width="48" height="5" rx="2.5" fill="{t["ink3"]}" opacity=".45"/>'
-                    f'<rect x="-30" y="-2" width="30" height="5" rx="2.5" fill="{t["ink3"]}" opacity=".35"/>'),
-        ("GLASS", f'<rect {body} fill="{t["ink"]}" fill-opacity=".035" stroke="{t["gold"]}" {ns}/>'
-                  f'<path d="M-30 60L28 -78" stroke="{t["ink"]}" stroke-opacity=".12" {ns}/>'),
-    ]
-    kt = "0;.14;.42;.62;.9;1"
-    ks = f"{HOLD};{SNAP};{HOLD};{SNAP};{HOLD}"
-    dur, ga, ge = 8, 7, 30
-    s.add(f'<g transform="translate({n(cx)} {n(cy)}) scale({sc})">')
-    for z, (name, shapes) in enumerate(layers):
-        a, e = -z * ga, -z * ge
-        s.add(f'<g><animateTransform attributeName="transform" type="translate" values="0 {a};0 {a};0 {e};0 {e};0 {a};0 {a}" '
-              f'keyTimes="{kt}" calcMode="spline" keySplines="{ks}" dur="{dur}s" repeatCount="indefinite"/>')
-        s.add(f'<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{kt}" calcMode="spline" '
-              f'keySplines="{ks}" dur="{dur}s" repeatCount="indefinite"/>'
-              f'<path d="M121 -22.5H180" stroke="{t["line2"]}" {ns}/><circle cx="121" cy="-22.5" r="2.4" fill="{t["gold"]}"/>' +
-              s.text(188, -18, name, "mono", 12.5, "ink2", ls=1.5) + "</g>")
-        s.add(f'<g transform="{iso}">{shapes}</g></g>')
-    s.add("</g>")
-    tx, ty = VX + 382, VY + 214
-    s.add(s.rich(tx, ty, [("$ ", "gold"), ("diagnose --all", "ink2")], "mono", 12))
-    s.add(check(tx + 1, ty + 18, 10, t["gold"]))
-    s.add(s.text(tx + 18, ty + 23, "system restored", "mono", 12, "ink"))
-
-
-TOOTH = ("M-38 -42C-40 -66 -20 -74 -8 -66C-3 -63 3 -63 8 -66C20 -74 40 -66 38 -42C37 -22 31 -8 28 10"
-         "C25 32 22 62 12 66C4 69 4 40 0 30C-4 40 -4 69 -12 66C-22 62 -25 32 -28 10C-31 -8 -37 -22 -38 -42Z")
-
-
-def illus_densi(s, VX, VY, VW, VH):
-    """300-frame scroll hero: a tooth drawn frame by frame, with a counter and a film strip."""
-    t = s.t
-    tx, ty = VX + 128, VY + 138
-    s.add(f'<g transform="translate({tx} {ty}) scale(1.28)">'
-          f'<path d="{TOOTH}" fill="none" stroke="{t["line2"]}" vector-effect="non-scaling-stroke"/>'
-          f'<path d="{TOOTH}" fill="{t["gold"]}" fill-opacity=".05" stroke="{t["gold"]}" stroke-width="1.7" pathLength="1" '
-          f'stroke-dasharray="1 1" vector-effect="non-scaling-stroke">'
-          f'<animate attributeName="stroke-dashoffset" values="1;0;0;-1" keyTimes="0;.45;.72;1" calcMode="spline" '
-          f'keySplines="{EASE};{HOLD};{EASE}" dur="6s" repeatCount="indefinite"/></path>'
-          f'<path d="M-25 -40C-17 -50 -8 -48 0 -44C8 -48 17 -50 25 -40" fill="none" stroke="{t["ink3"]}" '
-          f'vector-effect="non-scaling-stroke"/></g>')
-    # frame counter (odometer)
-    fx, fy, fs = VX + 290, VY + 132, 46
-    cw = fs * .6
-    s.add(s.text(fx, VY + 76, "FRAME", "mono", 10.5, "ink3", ls=2.2))
-    for col, (count, dur) in enumerate(((3, 30), (10, 10), (10, 1))):
-        cid = s.uid("dc")
-        s.d(f'<clipPath id="{cid}"><rect x="{n(fx + col * cw)}" y="{fy - fs * .78}" width="{n(cw)}" height="{fs * .98}"/></clipPath>')
-        lh = fs
-        vals = ";".join(f"0 {-k * lh}" for k in range(count))
-        digits = "".join(s.text(fx + col * cw, fy + k * lh, str(k), "mono", fs, "ink") for k in range(count))
-        s.add(f'<g clip-path="url(#{cid})"><g><animateTransform attributeName="transform" type="translate" values="{vals}" '
-              f'calcMode="discrete" dur="{dur}s" repeatCount="indefinite"/>{digits}</g></g>')
-    s.add(s.text(fx + 3 * cw + 8, fy, "/ 300", "mono", 19, "ink3"))
-    s.add(f'<rect x="{fx}" y="{fy + 20}" width="236" height="2" fill="{t["line2"]}"/>'
-          f'<rect x="{fx}" y="{fy + 20}" width="0" height="2" fill="{t["gold"]}">'
-          f'<animate attributeName="width" values="0;236" dur="30s" repeatCount="indefinite"/></rect>')
-    s.add(s.text(fx, fy + 48, "SCROLL-SCRUBBED HERO", "mono", 10.5, "ink3", ls=1.8))
-    # film strip
-    sx0, sy, fw, fh, gap, P = VX + 252, VY + 202, 44, 30, 8, 6
-    sc = s.uid("sc")
-    s.d(f'<clipPath id="{sc}"><rect x="{sx0}" y="{sy - 10}" width="{VX + VW - 16 - sx0}" height="{fh + 20}"/></clipPath>')
-    frames = []
-    for k in range(14):
-        x = sx0 + k * (fw + gap)
-        ang = -14 + (k % P) * 5.6
-        frames.append(f'<rect x="{x + .5}" y="{sy + .5}" width="{fw - 1}" height="{fh - 1}" rx="3" fill="none" stroke="{t["line2"]}"/>'
-                      f'<path d="{TOOTH}" transform="translate({n(x + fw / 2)} {n(sy + fh / 2)}) rotate({n(ang)}) scale(.17)" '
-                      f'fill="none" stroke="{t["ink3"]}" vector-effect="non-scaling-stroke"/>'
-                      f'<path d="M{x + 4} {sy - 5}h5M{x + 18} {sy - 5}h5M{x + 32} {sy - 5}h5M{x + 4} {sy + fh + 5}h5M{x + 18} {sy + fh + 5}h5M{x + 32} {sy + fh + 5}h5" stroke="{t["line2"]}" stroke-width="2"/>')
-    s.add(f'<g clip-path="url(#{sc})"><g><animateTransform attributeName="transform" type="translate" from="0 0" '
-          f'to="{-P * (fw + gap)} 0" dur="5s" repeatCount="indefinite"/>{"".join(frames)}</g></g>')
-    hx = sx0 + 2 * (fw + gap) - 3
-    s.add(f'<rect x="{hx}" y="{sy - 3}" width="{fw + 6}" height="{fh + 6}" rx="4" fill="none" stroke="{t["gold"]}" stroke-width="1.4"/>')
-
-
-def illus_fitfactory(s, VX, VY, VW, VH):
-    """A fragment shader, approximated: drifting light fields over a pixel grid."""
-    t = s.t
-    dark = s.theme == "dark"
-    cols = [t["gold"], "#7a5a33" if dark else "#d9c09a", t["hi"], "#3d2c18" if dark else "#a8875a"]
-    blobs = [(.30, .55, 150, 19, [(0, 0), (120, -40), (60, 50), (-40, 20)]),
-             (.70, .40, 170, 23, [(0, 0), (-110, 50), (-30, -40), (40, 30)]),
-             (.50, .80, 120, 17, [(0, 0), (90, -60), (-80, -30), (20, 10)]),
-             (.85, .85, 130, 29, [(0, 0), (-60, -70), (-140, 10), (-20, 20)])]
-    s.add("<g>")
-    for (fx, fy, r, dur, path), col in zip(blobs, cols):
-        gid = s.uid("bl")
-        s.d(f'<radialGradient id="{gid}"><stop offset="0" stop-color="{col}" stop-opacity="{.85 if dark else .75}"/>'
-            f'<stop offset="1" stop-color="{col}" stop-opacity="0"/></radialGradient>')
-        vals = ";".join(f"{n(x)} {n(y)}" for x, y in path + path[:1])
-        kt = ";".join(f"{k / len(path):.3f}" for k in range(len(path) + 1))
-        ksp = ";".join([EASE] * len(path))
-        s.add(f'<circle cx="{n(VX + VW * fx)}" cy="{n(VY + VH * fy)}" r="{r}" fill="url(#{gid})" '
-              f'style="mix-blend-mode:{t["blend"]}">'
-              f'<animateTransform attributeName="transform" type="translate" values="{vals}" keyTimes="{kt}" '
-              f'calcMode="spline" keySplines="{ksp}" dur="{dur}s" repeatCount="indefinite"/></circle>')
-    s.add("</g>")
-    pid = s.uid("px")
-    s.d(f'<pattern id="{pid}" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="1.2" height="1.2" fill="{t["bg"]}"/></pattern>')
-    s.add(f'<rect x="{VX}" y="{VY}" width="{VW}" height="{VH}" fill="url(#{pid})" opacity=".55"/>')
-    bx, by = VX + 18, VY + VH - 92
-    s.add(f'<rect x="{bx}" y="{by}" width="318" height="74" rx="8" fill="{t["bg"]}" fill-opacity=".86" stroke="{t["line"]}"/>')
-    code = [[("uniform ", "gold"), ("float uTime;", "ink2")],
-            [("vec3 ", "gold"), ("col = field(uv, uTime);", "ink2")],
-            [("gl_FragColor", "ink"), (" = vec4(col, 1.0);", "ink2")]]
-    for i, parts in enumerate(code):
-        s.add(s.rich(bx + 14, by + 22 + i * 19, parts, "mono", 11.5))
-    s.add(s.text(VX + VW - 18, VY + VH - 18, "GLSL · FRAGMENT", "mono", 10, "ink3", anchor="end", ls=1.6))
-
-
-def illus_fincotime(s, GX, GY, GW, GH):
-    """Two bubbles, one message: live translation."""
-    t = s.t
-    for side, (bx, by) in enumerate(((GX + 18, GY + 52), (GX + 54, GY + 112))):
-        w, h = 82, 48
-        s.add(f'<rect x="{bx + .5}" y="{by + .5}" width="{w}" height="{h}" rx="10" fill="{t["tile"]}" stroke="{t["line2"]}"/>')
-        tail = (f"M{bx + 14} {by + h + .5}l-2 9l11 -9" if side == 0 else f"M{bx + w - 14} {by + h + .5}l2 9l-11 -9")
-        s.add(f'<path d="{tail}" fill="{t["tile"]}" stroke="{t["line2"]}"/>')
-        for i, lw in enumerate((54, 40, 60)[: 2 + side]):
-            ly = by + 14 + i * 11
-            s.add(f'<rect x="{bx + 12}" y="{ly}" width="{lw}" height="4" rx="2" fill="{t["line2"]}"/>')
-            s.add(f'<rect x="{bx + 12}" y="{ly}" width="0" height="4" rx="2" fill="{t["gold"]}">'
-                  f'<animate attributeName="width" values="0;0;{lw};{lw};0" keyTimes="0;{.08 + side * .38 + i * .05:.2f};'
-                  f'{.24 + side * .38 + i * .05:.2f};.9;1" dur="4.4s" repeatCount="indefinite"/></rect>')
-    s.add(f'<path d="M{GX + 112} {GY + 82}c10 4 14 12 12 22" fill="none" stroke="{t["gold"]}" stroke-dasharray="2 4"/>')
-
-
-def illus_overtap(s, GX, GY, GW, GH):
-    """Tap. Tap. Tap."""
-    t = s.t
-    cx, cy = GX + GW / 2, GY + GH / 2 + 8
-    for k in range(3):
-        s.add(f'<circle cx="{n(cx)}" cy="{n(cy)}" r="8" fill="none" stroke="{t["gold"]}">'
-              f'<animate attributeName="r" values="8;62" dur="2.4s" begin="{k * .8}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines=".2 .6 .4 1"/>'
-              f'<animate attributeName="opacity" values=".9;0" dur="2.4s" begin="{k * .8}s" repeatCount="indefinite"/></circle>')
-    s.add(f'<circle cx="{n(cx)}" cy="{n(cy)}" r="7" fill="{t["gold"]}">'
-          f'<animate attributeName="r" values="7;5;7" dur=".8s" repeatCount="indefinite"/></circle>')
-    s.add(s.text(cx, GY + GH - 18, "1 v 1 · DUEL", "mono", 10, "ink3", anchor="middle", ls=1.6))
-
-
-# ────────────────────────────── flagship ───────────────────────────────
-def flagship(theme, d):
-    W, H = 1200, 460
-    s = SVG("card-sportgen", W, H, theme, f'{d["title"]} — {d["tagline"]}',
-            f'{d["title"]}: {d["tagline"]} {d["extra"]} Built with {", ".join(d["tags"])}.')
-    t = s.t
-    plate(s, glow=(890, 236, 430, .8))
-    frame(s)
-    s.add(s.rich(48, 62, [("01 / FLAGSHIP", "gold"), ("  —  ARCHITECTURE · DESIGN · FRONTEND", "ink3")], "mono", 11.5, ls=2))
-    s.add(s.text(1130, 62, d["domain"], "mono", 12, "gold", anchor="end", ls=1))
-    s.add(arrow_ne(1140, 51, 11, t["gold"]))
-    s.add(s.text(42, 170, d["title"], "serif", 96, "ink", ls=-1.2))
-    for i, L in enumerate(wrap(d["tagline"], "sans", 18, 520)):
-        s.add(s.text(46, 214 + i * 27, L, "sans", 18, "ink2"))
-    # 4 web + 4 mobile, lighting up in sequence
-    gx, gy = 48, 306
-    for k in range(8):
-        if k < 4:
-            x = gx + k * 34
-            shape = (f'<rect x="{x + .5}" y="{gy + .5}" width="25" height="18" rx="2.5" fill="none" stroke="{t["ink3"]}">' + "{a}</rect>"
-                     f'<path d="M{x + 1} {gy + 5.5}H{x + 25}" stroke="{t["line2"]}"/>')
-        else:
-            x = gx + 4 * 34 + 10 + (k - 4) * 22
-            shape = (f'<rect x="{x + .5}" y="{gy - 3.5}" width="12" height="22" rx="3" fill="none" stroke="{t["ink3"]}">' + "{a}</rect>"
-                     f'<path d="M{x + 4.5} {gy + 14.5}H{x + 8.5}" stroke="{t["line2"]}"/>')
-        a = (f'<animate attributeName="stroke" values="{t["ink3"]};{t["gold"]};{t["ink3"]};{t["ink3"]}" keyTimes="0;.05;.2;1" '
-             f'dur="5s" begin="{k * .2:.1f}s" repeatCount="indefinite"/>')
-        s.add(shape.replace("{a}", a))
-    s.add(s.text(gx + 4 * 34 + 10 + 4 * 22 + 14, gy + 14, "4 WEB + 4 MOBILE", "mono", 10.5, "ink3", ls=1.6))
-    s.add(s.text(48, 360, "  ·  ".join(d["apps"]), "mono", 11, "gold", ls=1.6))
-    x = 48
-    for tag in d["tags"]:
-        x += pill(s, x, 404, tag) + 8
-    # radar — 30 criteria, morphing between three player profiles
-    cx, cy, R, N = 890, 236, 150, 30
-    ang = [-math.pi / 2 + math.tau * k / N for k in range(N)]
-    for r in (.2, .4, .6, .8, 1):
-        pts = " ".join(f"{n(cx + R * r * math.cos(a))},{n(cy + R * r * math.sin(a))}" for a in ang)
-        s.add(f'<polygon points="{pts}" fill="none" stroke="{t["line2"] if r == 1 else t["line"]}"/>')
-    s.add('<path d="' + "".join(f"M{cx} {cy}L{n(cx + R * math.cos(a))} {n(cy + R * math.sin(a))}" for a in ang) +
-          f'" stroke="{t["line"]}"/>')
-    for k in range(4, N, 5):
-        a = ang[k]
-        s.add(s.text(cx + (R + 17) * math.cos(a), cy + (R + 17) * math.sin(a) + 3.5, f"{k + 1:02d}", "mono", 9.5, "ink3",
-                     anchor="middle"))
-    profiles = []
-    for seed in (3, 8, 21):
-        rnd = random.Random(seed)
-        ph = [rnd.uniform(0, math.tau) for _ in range(3)]
-        vals = [.6 + .17 * math.sin(k * math.tau / N * 2 + ph[0]) + .1 * math.sin(k * math.tau / N * 5 + ph[1])
-                + .06 * math.sin(k * math.tau / N * 9 + ph[2]) + rnd.uniform(-.04, .04) for k in range(N)]
-        profiles.append([min(.96, max(.3, v)) for v in vals])
-    order = [0, 0, 1, 1, 2, 2, 0]
-    kt = "0;.25;.3333;.5833;.6667;.9167;1"
-    ks = ";".join([HOLD, SNAP] * 3)
-    dur = 12
-
-    def poly(v):
-        return " ".join(f"{n(cx + R * v[k] * math.cos(a))},{n(cy + R * v[k] * math.sin(a))}" for k, a in enumerate(ang))
-
-    P = [poly(v) for v in profiles]
-    anim = f'keyTimes="{kt}" calcMode="spline" keySplines="{ks}" dur="{dur}s" repeatCount="indefinite"'
-    s.add(f'<polygon points="{P[0]}" fill="{t["gold"]}" fill-opacity=".13" stroke="{t["gold"]}" stroke-width="1.5" '
-          f'stroke-linejoin="round"><animate attributeName="points" values="{";".join(P[i] for i in order)}" {anim}/></polygon>')
-    for k, a in enumerate(ang):
-        xs = [n(cx + R * v[k] * math.cos(a)) for v in profiles]
-        ys = [n(cy + R * v[k] * math.sin(a)) for v in profiles]
-        s.add(f'<circle cx="{xs[0]}" cy="{ys[0]}" r="2.1" fill="{t["gold"]}">'
-              f'<animate attributeName="cx" values="{";".join(xs[i] for i in order)}" {anim}/>'
-              f'<animate attributeName="cy" values="{";".join(ys[i] for i in order)}" {anim}/></circle>')
-    s.add(s.text(1078, 150, "PROFILE", "mono", 10, "ink3", ls=2))
-    for i in range(3):
-        y = 176 + i * 24
-        op = ";".join("1" if order[j] == i else ".28" for j in range(7))
-        s.add(f'<g opacity="{1 if i == 0 else .28}"><animate attributeName="opacity" values="{op}" {anim}/>'
-              f'<rect x="1078" y="{y - 8}" width="8" height="8" fill="{t["gold"]}"/>' +
-              s.text(1094, y, f"P-0{i + 1}", "mono", 12, "ink", ls=1.4) + "</g>")
-    s.add(s.text(cx, 430, "30 CRITERIA · AGE-PHASE WEIGHTING · RAE CORRECTION", "mono", 10, "ink3", anchor="middle", ls=1.7))
-    return s
+    s = doc.d
+    s.add(s.label(36, 46, "ON THE BENCH", "gold", 10.5, 1.8, font="monoM"))
+    s.add(s.label(810, 46, "3 IN PROGRESS", "ink3", 10.5, 1.8, anchor="end"))
+    cw = (774 - 2 * 30) / 3
+    for i, b in enumerate(BENCH):
+        x = 36 + i * (cw + 30)
+        if i:
+            s.add(f'<path d="M{n(x - 15.5)} 66V{H - 30}" stroke="{t["line"]}"/>')
+        s.add(bar(s, x, 70, cw, i))
+        s.add(s.text(x - 1, 108, b["title"], "serif", 29, "ink", ls=-.3))
+        y = s.para(x, 131, b["body"], "sans", 12.8, "ink2", cw, 19, maxlines=4)
+        s.add(s.label(x, H - 26, " · ".join(b["stack"]).upper(), "gold", 9.5, 1.3))
+    s = doc.m
+    s.add(s.label(20, 32, "ON THE BENCH", "gold", 9.5, 1.6, font="monoM"))
+    s.add(s.label(300, 32, "3 IN PROGRESS", "ink3", 9.5, 1.6, anchor="end"))
+    for i, b in enumerate(BENCH):
+        y = 56 + i * 65
+        s.add(bar(s, 20, y, 280, i))
+        s.add(s.text(19, y + 26, b.get("title_m", b["title"]), "serif", 22, "ink", ls=-.2))
+        s.add(s.label(300, y + 24, " · ".join(b["stack"][:2]).upper(), "gold", 8.5, .9, anchor="end"))
+        s.add(s.text(20, y + 44, b["short"], "sans", 12, "ink2"))
+    return doc
 
 
 # ────────────────────────────── how I work ─────────────────────────────
-def how(theme, tiles):
-    W, H = 1200, 440
-    s = SVG("how", W, H, theme, "How I work",
-            " ".join(f"{i + 1:02d}. {a.replace('→', 'to')}: {b}" for i, (a, b) in enumerate(tiles)))
-    t = s.t
-    plate(s)
-    TW, TH = 576, 196
-    for i, (title, body) in enumerate(tiles):
-        tx, ty = 16 + (i % 2) * (TW + 16), 16 + (i // 2) * (TH + 16)
-        s.add(f'<rect x="{tx + .5}" y="{ty + .5}" width="{TW - 1}" height="{TH - 1}" rx="14" fill="{t["bg2"]}" stroke="{t["line"]}"/>')
-        if i == 2:  # the nightly review bot gets a sweep
-            cid, gid = s.uid("tc"), s.uid("sw")
-            s.d(f'<clipPath id="{cid}"><rect x="{tx}" y="{ty}" width="{TW}" height="{TH}" rx="14"/></clipPath>'
-                f'<linearGradient id="{gid}" x1="0" x2="1"><stop offset="0" stop-color="{t["gold"]}" stop-opacity="0"/>'
-                f'<stop offset=".9" stop-color="{t["gold"]}" stop-opacity=".07"/><stop offset="1" stop-color="{t["gold"]}" stop-opacity=".2"/></linearGradient>')
-            s.add(f'<g clip-path="url(#{cid})"><g><rect x="{tx - 160}" y="{ty}" width="160" height="{TH}" fill="url(#{gid})"/>'
-                  f'<rect x="{tx - 1}" y="{ty}" width="1" height="{TH}" fill="{t["gold"]}" opacity=".55"/>'
-                  f'<animateTransform attributeName="transform" type="translate" values="0 0;{TW + 160} 0;{TW + 160} 0" '
-                  f'keyTimes="0;.55;1" dur="7s" repeatCount="indefinite" calcMode="spline" keySplines="{EASE};{HOLD}"/></g></g>')
-        s.add(s.text(tx + 28, ty + 42, f"{i + 1:02d}", "mono", 11.5, "gold", ls=2))
-        s.add(f'<g transform="translate({tx + TW - 92} {ty + 26})">{tile_glyph(s, i)}</g>')
-        x = tx + 26
-        for j, part in enumerate(title.split("→")):
-            part = part.strip()
-            if j:
-                s.add(arrow_e(x + 6, ty + 81, 26, t["gold"], 1.6))
-                x += 44
-            s.add(s.text(x, ty + 92, part, "serif", 36, "ink", ls=-.4))
-            x += tw(part, "serif", 36, -.4)
-        for k, L in enumerate(wrap(body, "sans", 16, TW - 60)):
-            s.add(s.text(tx + 28, ty + 128 + k * 24, L, "sans", 16, "ink2"))
-    return s
-
-
-def tile_glyph(s, i):
+def how_glyph(s, i):
     """64×40 line glyphs, one per principle."""
     t = s.t
-    g, i3, l2, bg = t["gold"], t["ink3"], t["line2"], t["bg2"]
+    g, i3, l2, bg = t["gold"], t["ink3"], t["line3"], t["bg2"]
     if i == 0:  # artboard → markup
         return (f'<rect x=".5" y="6.5" width="28" height="22" rx="2" fill="none" stroke="{i3}"/>'
                 f'<circle cx="9" cy="15" r="3" fill="none" stroke="{i3}"/><path d="M5 25l7-6 5 4 6-6" fill="none" stroke="{i3}"/>'
-                f'<path d="M43 10l-6 7.5 6 7.5M57 10l6 7.5-6 7.5M52 8l-4 19" fill="none" stroke="{g}" stroke-width="1.4"/>'
-                f'<circle r="1.6" fill="{g}"><animateMotion dur="2.6s" repeatCount="indefinite" path="M29 17.5H36"/>'
+                f'<path d="M43 10l-6 7.5 6 7.5M57 10l6 7.5-6 7.5M52 8l-4 19" fill="none" stroke="{g}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+                f'<circle r="1.7" fill="{g}"><animateMotion dur="2.6s" repeatCount="indefinite" path="M29 17.5H36"/>'
                 f'<animate attributeName="opacity" values="0;1;0" dur="2.6s" repeatCount="indefinite"/></circle>')
     if i == 1:  # one root, many packages
         kids = [(6, 34), (32, 34), (58, 34)]
-        out = f'<path d="' + "".join(f"M32 6L{x} {y}" for x, y in kids) + f'" stroke="{l2}"/>'
+        out = '<path d="' + "".join(f"M32 6L{x} {y}" for x, y in kids) + f'" stroke="{l2}"/>'
         for k, (x, y) in enumerate(kids):
             out += (f'<circle r="2" fill="{g}"><animateMotion dur="3s" begin="{k * .35:.2f}s" repeatCount="indefinite" '
                     f'path="M32 6L{x} {y}" keyPoints="0;1;1" keyTimes="0;.4;1" calcMode="linear"/>'
@@ -828,201 +489,608 @@ def tile_glyph(s, i):
     return out
 
 
+def how(theme):
+    H = 372
+    doc = Doc("how", H, theme, "How I work",
+              " ".join(f"{i + 1:02d}. {a.replace('→', 'to')}: {b}" for i, (a, b, _) in enumerate(HOW)))
+    t = doc.t
+
+    def title(s, x, y, text, size):
+        for j, part in enumerate(text.split("→")):
+            part = part.strip()
+            if j:
+                s.add(arrow_e(x + size * .2, y - size * .28, size * .7, t["gold"], 1.6))
+                x += size * 1.15
+            s.add(s.text(x, y, part, "serif", size, "ink", ls=-.3))
+            x += tw(part, "serif", size, -.3)
+
+    s = doc.d
+    TW_, TH_, G = (WIDE - 28 - 12) / 2, (H - 28 - 12) / 2, 12
+    for i, (ttl, body, _) in enumerate(HOW):
+        tx, ty = 14 + (i % 2) * (TW_ + G), 14 + (i // 2) * (TH_ + G)
+        s.add(tile(s, tx, ty, TW_, TH_, 14))
+        if i == 2:  # the nightly review bot gets a sweep
+            cid, gid = clip_rect(s, tx, ty, TW_, TH_, 14), s.uid("sw")
+            s.d(f'<linearGradient id="{gid}" x1="0" x2="1"><stop offset="0" stop-color="{t["gold"]}" stop-opacity="0"/>'
+                f'<stop offset=".9" stop-color="{t["gold"]}" stop-opacity=".07"/><stop offset="1" stop-color="{t["gold"]}" stop-opacity=".22"/></linearGradient>')
+            s.add(f'<g clip-path="url(#{cid})"><g><rect x="{n(tx - 160)}" y="{n(ty)}" width="160" height="{n(TH_)}" fill="url(#{gid})"/>'
+                  f'<rect x="{n(tx - 1)}" y="{n(ty)}" width="1" height="{n(TH_)}" fill="{t["gold"]}" opacity=".55"/>'
+                  f'<animateTransform attributeName="transform" type="translate" values="0 0;{n(TW_ + 160)} 0;{n(TW_ + 160)} 0" '
+                  f'keyTimes="0;.55;1" dur="7s" repeatCount="indefinite" calcMode="spline" keySplines="{EASE};{HOLD}"/></g></g>')
+        s.add(s.label(tx + 22, ty + 36, f"{i + 1:02d}", "gold", 10.5, 1.8, font="monoM"))
+        s.add(f'<g transform="translate({n(tx + TW_ - 104)} {n(ty + 18)}) scale(1.28)">{how_glyph(s, i)}</g>')
+        title(s, tx + 20, ty + 84, ttl, 31)
+        s.para(tx + 22, ty + 110, body, "sans", 13.5, "ink2", TW_ - 44, 20, maxlines=3)
+    s = doc.m
+    TW_, TH_, G = (NARROW - 16 - 8) / 2, (H - 16 - 8) / 2, 8
+    for i, (ttl, _, short) in enumerate(HOW):
+        tx, ty = 8 + (i % 2) * (TW_ + G), 8 + (i // 2) * (TH_ + G)
+        s.add(tile(s, tx, ty, TW_, TH_, 12))
+        s.add(s.label(tx + 13, ty + 26, f"{i + 1:02d}", "gold", 9.5, 1.5, font="monoM"))
+        s.add(f'<g transform="translate({n(tx + TW_ - 58)} {n(ty + 12)}) scale(.7)">{how_glyph(s, i)}</g>')
+        lines = wrap(ttl.replace(" → ", " → "), "serif", 20, TW_ - 22, -.2)
+        yy = ty + 62
+        for L in lines[:2]:
+            title(s, tx + 12, yy, L, 20)
+            yy += 22
+        s.para(tx + 13, yy + 2, short, "sans", 11.5, "ink2", TW_ - 24, 16, maxlines=5)
+    return doc
+
+
 # ─────────────────────────────── toolkit ───────────────────────────────
-def toolkit(theme, groups):
-    W, H = 1200, 444
-    total = sum(len(i) for _, i in groups)
-    s = SVG("toolkit", W, H, theme, "Toolkit, grouped by layer",
-            ". ".join(f"{g}: {', '.join(i)}" for g, i in groups) + ".")
-    t = s.t
-    plate(s, glow=(600, 470, 640, .55))
-    frame(s)
-    s.css.append(".b{opacity:.25;animation:bp 4.6s ease-in-out infinite}"
-                 "@keyframes bp{0%,100%{opacity:.25}10%{opacity:1}28%{opacity:.25}}")
+def toolkit(theme):
+    """The stack as a small periodic table: one element per tool, grouped by layer."""
+    H = 412
+    total = sum(len(i) for _, i in TOOLKIT)
+    doc = Doc("toolkit", H, theme, "Toolkit, grouped by layer",
+              ". ".join(f"{g.title()}: {', '.join(nm for _, nm in items)}" for g, items in TOOLKIT) + ".",
+              glow=(.5, 1.1, .7, .55))
+    t = doc.t
+    s = doc.d
+    s.add(s.label(36, 46, "FIG. 4 — TOOLKIT", "gold", 10.5, 1.8, font="monoM"))
+    s.add(s.label(810, 46, f"{total} TOOLS · {len(TOOLKIT)} LAYERS · ONE WORKSPACE", "ink3", 10.5, 1.8, anchor="end"))
+    GW, GAP = (774 - 3 * 26) / 4, 26
+    TWd, THd, tg = (GW - 8) / 2, 62, 8
     idx = 0
-    colw = (1152 - 52) / len(groups)
-    for gi, (name, items) in enumerate(groups):
-        x = 52 + gi * colw
-        s.add(s.rich(x, 80, [(f"{gi + 1:02d}  ", "gold"), (name, "ink2")], "mono", 11, ls=2))
-        s.add(f'<path d="M{n(x)} 98.5H{n(x + colw - 40)}" stroke="{t["line2"]}"/>')
-        for k, it in enumerate(items):
-            y = 140 + k * 36
-            s.add(f'<rect class="b" x="{n(x)}" y="{y - 9}" width="7" height="7" fill="{t["gold"]}" style="animation-delay:{idx * .11:.2f}s"/>')
-            s.add(s.text(x + 20, y, it, "mono", 15.5, "ink"))
+    for gi, (name, items) in enumerate(TOOLKIT):
+        gx = 36 + gi * (GW + GAP)
+        s.add(s.rich(gx, 84, [(f"{gi + 1:02d}  ", "gold"), (name, "ink2")], "monoM", 10, ls=1.6))
+        s.add(f'<path d="M{n(gx)} 96.5H{n(gx + GW)}" stroke="{t["line2"]}"/>')
+        for k, (sym, nm) in enumerate(items):
+            x, y = gx + (k % 2) * (TWd + tg), 110 + (k // 2) * (THd + tg)
+            s.add(f'<rect x="{n(x + .5)}" y="{n(y + .5)}" width="{n(TWd - 1)}" height="{THd - 1}" rx="8" fill="{t["bg2"]}" stroke="{t["line"]}"/>')
+            s.add(f'<rect x="{n(x + .5)}" y="{n(y + .5)}" width="{n(TWd - 1)}" height="{THd - 1}" rx="8" fill="none" stroke="{t["gold"]}" '
+                  f'stroke-opacity="0"><animate attributeName="stroke-opacity" values="0;1;0;0" keyTimes="0;.04;.14;1" dur="9s" '
+                  f'begin="{idx * .32:.2f}s" repeatCount="indefinite"/></rect>')
+            s.add(s.text(x + 8, y + 14, f"{idx + 1:02d}", "mono", 8, "ink4"))
+            s.add(s.text(x + TWd - 9, y + 34, sym, "serif", 28, "gold", anchor="end", ls=-.3))
+            for j, L in enumerate(wrap(nm, "sansM", 10, TWd - 16)[:2]):
+                s.add(s.text(x + 8, y + 40 + j * 12 if len(wrap(nm, "sansM", 10, TWd - 16)) > 1 else y + 51, L, "sansM", 10, "ink2"))
             idx += 1
-    s.add(f'<path d="M52 382.5H1148" stroke="{t["line"]}"/>')
-    s.add(s.text(52, 410, f"{total} TOOLS · {len(groups)} LAYERS · ONE WORKSPACE", "mono", 11, "ink3", ls=2.2))
-    s.add(s.text(1148, 410, "pnpm + Turborepo by default", "mono", 11, "gold", anchor="end", ls=1))
-    return s
+    s.add(s.label(810, 110 + 3 * (THd + tg) + 38, "PNPM + TURBOREPO BY DEFAULT", "gold", 9.5, 1.6, anchor="end"))
+    s.add(s.label(810, 110 + 3 * (THd + tg) + 55, "CLAUDE CODE IN EVERY REPO", "ink3", 9.5, 1.6, anchor="end"))
+    # ── narrow
+    s = doc.m
+    s.add(s.label(20, 32, "FIG. 4 — TOOLKIT", "gold", 9.5, 1.6, font="monoM"))
+    s.add(s.label(300, 32, f"{total} TOOLS", "ink3", 9.5, 1.6, anchor="end"))
+    y = 58
+    for gi, (name, items) in enumerate(TOOLKIT):
+        s.add(s.rich(20, y, [(f"{gi + 1:02d}  ", "gold"), (name, "ink3")], "monoM", 9.5, ls=1.4))
+        s.add(f'<path d="M20 {n(y + 9.5)}H300" stroke="{t["line"]}"/>')
+        y = s.para(20, y + 29, "  ·  ".join(nm for _, nm in items), "sansM", 12.8, "ink", 282, 19.5, maxlines=2) + 24
+    return doc
 
 
 # ──────────────────────────────── path ─────────────────────────────────
-def path_plate(theme, rows, langs):
-    W, H = 1200, 440
-    s = SVG("path", W, H, theme, "Path — from operator to instructor",
-            " ".join(f"{p}: {r}, {o}. {nt}" for p, r, o, nt in rows) +
-            " Languages: " + ", ".join(f"{a} ({b})" for a, b in langs) + ".")
-    t = s.t
-    plate(s, glow=(80, 120, 520, .6))
-    frame(s)
-    s.add(s.text(48, 62, "FIG. 5 — TRAJECTORY", "mono", 11.5, "gold", ls=2.2))
-    s.add(s.text(1152, 62, "2020 — NOW", "mono", 11.5, "ink3", anchor="end", ls=2.2))
-    ys = [118, 208, 298]
-    lx = 74
+def path_plate(theme):
+    H = 412
+    doc = Doc("path", H, theme, "Path — from operator to instructor",
+              " ".join(f"{spoken(p)}: {r}, {spoken(o)}. {nt}" for p, r, o, nt in PATH) +
+              " Languages: " + ", ".join(f"{a} ({b})" for a, b in LANGS) + ".", glow=(.05, .2, .6, .6))
+    t = doc.t
+    s = doc.d
+    s.add(s.label(36, 50, "FIG. 5 — TRAJECTORY", "gold", 10.5, 1.8, font="monoM"))
+    s.add(s.label(810, 50, "2020 — NOW", "ink3", 10.5, 1.8, anchor="end"))
+    ys = [98, 170, 242, 314]
+    lx = 50
     s.add(f'<path d="M{lx + .5} {ys[0]}V{ys[-1]}" stroke="{t["line2"]}"/>')
     s.add(f'<circle cx="{lx + .5}" cy="{ys[-1]}" r="3" fill="{t["gold"]}" opacity="0">'
           f'<animate attributeName="cy" values="{ys[-1]};{ys[0]};{ys[0]}" keyTimes="0;.6;1" calcMode="spline" keySplines="{EASE};{HOLD}" dur="5s" repeatCount="indefinite"/>'
           f'<animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.1;.5;.6;1" dur="5s" repeatCount="indefinite"/></circle>')
-    for i, ((period, role, org, note), y) in enumerate(zip(rows, ys)):
-        if i == 0:
-            s.add(led(s, lx + .5, y, 6, 2.6))
+    for i, ((period, role, org, note), y) in enumerate(zip(PATH, ys)):
+        if period == "NOW":
+            s.add(led(s, lx + .5, y, 5, 2.6 + i * .4))
         else:
-            s.add(f'<circle cx="{lx + .5}" cy="{y}" r="5.5" fill="{t["bg"]}" stroke="{t["gold"]}"/>')
-        s.add(s.text(112, y + 5, period, "mono", 11.5, "gold", ls=2.2))
-        s.add(s.text(300, y + 10, role, "serif", 40, "ink", ls=-.4))
-        s.add(s.text(302, y + 38, org, "mono", 12, "ink3", ls=1.4))
-        for k, L in enumerate(wrap(note, "sans", 15.5, 380)):
-            s.add(s.text(770, y + 4 + k * 22, L, "sans", 15.5, "ink2"))
-        if i < len(rows) - 1:
-            s.add(f'<path d="M112 {y + 54.5}H1152" stroke="{t["line"]}"/>')
-    yl = 386
-    s.add(f'<path d="M48 {yl - 34.5}H1152" stroke="{t["line2"]}"/>')
-    s.add(s.text(112, yl, "LANGUAGES", "mono", 11.5, "gold", ls=2.2))
+            s.add(f'<circle cx="{lx + .5}" cy="{y}" r="5" fill="{t["bg"]}" stroke="{t["gold"]}"/>')
+        s.add(s.label(78, y + 4, period, "gold", 10.5, 1.8, font="monoM"))
+        s.add(s.text(196, y + 9, role, "serif", 33, "ink", ls=-.3))
+        s.add(s.label(198, y + 29, org, "ink3", 9.5, 1.4))
+        s.para(548, y - 3, note, "sans", 13.5, "ink2", 262, 20, maxlines=2)
+        if i < len(PATH) - 1:
+            s.add(f'<path d="M78 {y + 44.5}H810" stroke="{t["line"]}"/>')
+    yl = 381
+    s.add(f'<path d="M36 {yl - 25.5}H810" stroke="{t["line2"]}"/>')
+    s.add(s.label(78, yl + 1, "LANGUAGES", "gold", 10.5, 1.8, font="monoM"))
     parts = []
-    for i, (a, b) in enumerate(langs):
-        parts += [(("   ·   " if i else "") + a, "ink"), (f" — {b}", "ink3")]
-    s.add(s.rich(300, yl, parts, "sans", 16))
-    return s
+    for i, (a, b) in enumerate(LANGS):
+        parts += [(("    ·    " if i else "") + a, "ink", "sansM"), (f"  {b}", "ink3")]
+    s.add(s.rich(196, yl + 2, parts, "sans", 14.5))
+    # ── narrow
+    s = doc.m
+    s.add(s.label(20, 32, "FIG. 5 — TRAJECTORY", "gold", 9.5, 1.6, font="monoM"))
+    ys = [66, 140, 214, 288]
+    lx = 26
+    s.add(f'<path d="M{lx + .5} {ys[0]}V{ys[-1]}" stroke="{t["line2"]}"/>')
+    for i, ((period, role, org, note), y) in enumerate(zip(PATH, ys)):
+        if period == "NOW":
+            s.add(led(s, lx + .5, y, 4.2, 2.6 + i * .4))
+        else:
+            s.add(f'<circle cx="{lx + .5}" cy="{y}" r="4.2" fill="{t["bg"]}" stroke="{t["gold"]}"/>')
+        s.add(s.label(44, y + 3.5, period, "gold", 9.5, 1.5, font="monoM"))
+        s.add(s.text(43, y + 30, role, "serif", 24, "ink", ls=-.2))
+        s.add(s.label(44, y + 46, PATH_ORG_SHORT[i], "ink3", 8.6, 1))
+    s.add(f'<path d="M20 348.5H300" stroke="{t["line2"]}"/>')
+    s.add(s.label(20, 370, "LANGUAGES", "gold", 9.5, 1.5, font="monoM"))
+    parts = []
+    for i, (a, b) in enumerate(LANGS):
+        parts += [((" · " if i else "") + a, "ink", "sansM"), (f" {b}", "ink3")]
+    s.add(s.rich(20, 391, parts, "sans", 11.2))
+    return doc
+
+
+# ─────────────────────────────── signal ────────────────────────────────
+def load_signal():
+    """A year of contribution counts (design/data/signal.json, refreshed by fetch_signal.py) and what it adds up to."""
+    with open(os.path.join(HERE, "data", "signal.json"), encoding="utf-8") as fh:
+        raw = json.load(fh)
+    days = [(datetime.date.fromisoformat(d), c) for d, c in raw["days"]]
+    counts = [c for _, c in days]
+    nz = sorted(c for c in counts if c)
+    q = [nz[min(len(nz) - 1, int(len(nz) * f))] for f in (.45, .72, .9)] if nz else [1, 2, 3]
+
+    def level(c):
+        return 0 if c == 0 else 1 + sum(c > t for t in q)
+
+    longest = cur = 0
+    for c in counts:
+        cur = cur + 1 if c else 0
+        longest = max(longest, cur)
+    tail = counts if counts[-1] else counts[:-1]          # today may still be empty
+    streak = 0
+    for c in reversed(tail):
+        if not c:
+            break
+        streak += 1
+    best = max(days, key=lambda dc: dc[1])
+    wd = [0] * 7
+    for d, c in days:
+        wd[(d.weekday() + 1) % 7] += c                    # Sunday first, as GitHub draws it
+    return dict(days=days, level=level, total=raw.get("total", sum(counts)), streak=streak, longest=longest, best=best,
+                active=sum(1 for c in counts if c), weekdays=wd, fetched=datetime.date.fromisoformat(raw["fetched"]))
+
+
+def heat_colors(t):
+    return [t["bg3"] if t["dark"] else t["sunk"], mix(t["bg"], t["gold"], .30), mix(t["bg"], t["gold"], .55),
+            mix(t["bg"], t["gold"], .82), t["hi"] if t["dark"] else mix(t["gold"], "#000000", .25)]
+
+
+def heatmap(s, sig, x0, y0, cell, gap, weeks, months=True, wk_labels=True):
+    """GitHub's calendar in gold: one column per week, Sunday on top. Returns (width, height)."""
+    t = s.t
+    cols = heat_colors(t)
+    days = sig["days"]
+    first = days[0][0] - datetime.timedelta(days=(days[0][0].weekday() + 1) % 7)
+    ncols = ((days[-1][0] - first).days // 7) + 1
+    skip = max(0, ncols - weeks)
+    pitch = cell + gap
+    out, lit, last_month = [], [], None
+    for d, c in days:
+        col = (d - first).days // 7 - skip
+        if col < 0:
+            continue
+        row = (d.weekday() + 1) % 7
+        x, y = x0 + col * pitch, y0 + row * pitch
+        out.append(f'<rect x="{n(x)}" y="{n(y)}" width="{n(cell)}" height="{n(cell)}" rx="{n(cell * .22)}" fill="{cols[sig["level"](c)]}"/>')
+        if c:
+            lit.append(f'<rect x="{n(x)}" y="{n(y)}" width="{n(cell)}" height="{n(cell)}" rx="{n(cell * .22)}" fill="#fff"/>')
+        if months and row == 0 and d.month != last_month and d.day <= 7:
+            if col < weeks - 2:
+                s.add(s.label(x, y0 + 7 * pitch + 12, d.strftime("%b").upper(), "ink3", 8.5, 1.2))
+            last_month = d.month
+    s.add("".join(out))
+    W = min(weeks, ncols) * pitch - gap
+    # a slow light crossing the year, catching only the days with work in them
+    gid, mid = s.uid("hs"), s.uid("hm")
+    s.d(f'<linearGradient id="{gid}" x1="0" x2="1"><stop offset="0" stop-color="{t["hi"]}" stop-opacity="0"/>'
+        f'<stop offset=".5" stop-color="{t["hi"]}" stop-opacity="{.75 if t["dark"] else .6}"/><stop offset="1" stop-color="{t["hi"]}" stop-opacity="0"/></linearGradient>'
+        f'<mask id="{mid}" maskUnits="userSpaceOnUse" x="{n(x0)}" y="{n(y0)}" width="{n(W)}" height="{n(7 * pitch)}">{"".join(lit)}</mask>')
+    s.add(f'<g mask="url(#{mid})"><rect x="{n(x0 - 120)}" y="{n(y0)}" width="120" height="{n(7 * pitch)}" fill="url(#{gid})">'
+          f'<animate attributeName="x" values="{n(x0 - 120)};{n(x0 + W)};{n(x0 + W)}" keyTimes="0;.62;1" dur="9s" repeatCount="indefinite"/></rect></g>')
+    # today
+    d, c = days[-1]
+    col, row = (d - first).days // 7 - skip, (d.weekday() + 1) % 7
+    tx, ty = x0 + col * pitch + cell / 2, y0 + row * pitch + cell / 2
+    s.add(f'<rect x="{n(tx - cell / 2 - 2)}" y="{n(ty - cell / 2 - 2)}" width="{n(cell + 4)}" height="{n(cell + 4)}" rx="{n(cell * .3)}" fill="none" stroke="{t["gold"]}">'
+          f'<animate attributeName="opacity" values="1;.2;1" dur="2.4s" repeatCount="indefinite"/></rect>')
+    if wk_labels:
+        for row, lab in ((1, "MON"), (3, "WED"), (5, "FRI")):
+            s.add(s.label(x0 - 8, y0 + row * pitch + cell * .78, lab, "ink4", 7.5, .8, anchor="end"))
+    return W, 7 * pitch - gap
+
+
+def signal(theme):
+    H = 318
+    sig = load_signal()
+    total = f'{sig["total"]:,}'
+    best_d, best_c = sig["best"]
+    doc = Doc("signal", H, theme, "Signal — a year of contributions on GitHub",
+              f"{total} contributions in the last twelve months; longest streak {sig['longest']} days; "
+              f"busiest day {best_c} on {best_d.strftime('%-d %B %Y')}.", glow=(.02, 1.0, .6, .5))
+    t = doc.t
+    upd = sig["fetched"].strftime("%-d %b %Y").upper()
+    stats = [(str(sig["streak"]), "DAYS", "CURRENT STREAK"), (str(sig["longest"]), "DAYS", "LONGEST STREAK"),
+             (str(best_c), best_d.strftime("%-d %b").upper(), "BEST DAY"), (str(sig["active"]), "", "ACTIVE DAYS")]
+
+    def weekdays(s, x, y, w, h):
+        wd, mx = sig["weekdays"], max(sig["weekdays"]) or 1
+        bw = (w - 6 * 5) / 7
+        for i, v in enumerate(wd):
+            bh = max(2, h * v / mx)
+            top = v == mx
+            s.add(f'<rect x="{n(x + i * (bw + 5))}" y="{n(y + h - bh)}" width="{n(bw)}" height="{n(bh)}" rx="2" '
+                  f'fill="{t["gold"] if top else t["line3"]}"/>')
+            s.add(s.label(x + i * (bw + 5) + bw / 2, y + h + 13, "SMTWTFS"[i], "gold" if top else "ink4", 8, 0, anchor="middle",
+                          font="monoM" if top else "mono"))
+
+    # ── wide
+    s = doc.d
+    s.add(s.label(36, 50, "FIG. 6 — CONTRIBUTIONS", "gold", 10.5, 1.8, font="monoM"))
+    s.add(s.label(810, 50, f"LAST 12 MONTHS · UPDATED {upd}", "ink3", 10.5, 1.8, anchor="end"))
+    s.add(s.text(32, 132, total, "serif", 82, "gold", ls=-1.6))
+    s.add(s.label(36, 154, "CONTRIBUTIONS IN THE LAST YEAR", "ink3", 9.5, 1.5))
+    x = 272
+    for i, (val, unit, lab) in enumerate(stats[:3]):
+        if i:
+            s.add(f'<path d="M{n(x - 16.5)} 86V150" stroke="{t["line"]}"/>')
+        s.add(s.text(x - 1, 126, val, "serif", 44, "ink", ls=-.6))
+        if unit:
+            s.add(s.label(x + tw(val, "serif", 44, -.6) + 5, 126, unit, "ink3", 9.5, 1.2))
+        s.add(s.label(x, 148, lab, "ink3", 9, 1.2))
+        x += 128
+    s.add(f'<path d="M{n(x - 16.5)} 86V150" stroke="{t["line"]}"/>')
+    s.add(s.label(x, 92, "BUSIEST WEEKDAY", "ink3", 9, 1.2))
+    weekdays(s, x, 102, 810 - x, 32)
+    gx = 68
+    cell, gap = 11.56, 2.44
+    heatmap(s, sig, gx, 180, cell, gap, 53)
+    # ── narrow
+    s = doc.m
+    s.add(s.label(20, 32, "FIG. 6 — CONTRIBUTIONS", "gold", 9.5, 1.6, font="monoM"))
+    s.add(s.text(17, 92, total, "serif", 62, "gold", ls=-1.2))
+    s.add(s.label(20, 111, "CONTRIBUTIONS IN THE LAST YEAR", "ink3", 8.6, 1))
+    x = 20
+    for i, (val, unit, lab) in enumerate(stats[:3]):
+        if i:
+            s.add(f'<path d="M{n(x - 9.5)} 128V164" stroke="{t["line"]}"/>')
+        s.add(s.text(x, 148, val, "serif", 25, "ink", ls=-.3))
+        if unit:
+            s.add(s.label(x + tw(val, "serif", 25, -.3) + 3, 148, unit, "ink3", 7.6, .6))
+        s.add(s.label(x, 162, lab, "ink3", 7.6, .6))
+        x += 96
+    cell, gap = 8.7, 2.14
+    heatmap(s, sig, 20, 182, cell, gap, 26, wk_labels=False)
+    s.add(s.label(20, 296, "LAST 26 WEEKS", "ink3", 8.6, 1.2))
+    s.add(s.label(300, 296, f"UPDATED {upd}", "ink3", 8.6, 1.2, anchor="end"))
+    return doc
 
 
 # ────────────────────────────── contact ────────────────────────────────
 def button(theme, key, label, handle, i=0):
-    W, H = 380, 92
-    s = SVG(f"btn-{key}", W, H, theme, f"{label} — {handle}")
-    t = s.t
-    s.add(f'<rect x=".75" y=".75" width="{W - 1.5}" height="{H - 1.5}" rx="{(H - 1.5) / 2}" fill="{t["bg"]}" '
-          f'stroke="{t["gold"]}" stroke-opacity=".75" stroke-width="1.5"/>')
-    s.add(s.text(40, 51, label, "serif", 34, "ink", ls=-.3))
-    s.add(s.text(41, 71, handle, "mono", 11, "ink3", ls=1.1))
-    cx = W - 50
-    s.add(f'<circle cx="{cx}" cy="{H / 2}" r="24" fill="none" stroke="{t["line2"]}"/>')
-    s.add(f'<g>{arrow_ne(cx - 7, H / 2 - 7, 14, t["gold"], 1.6)}'
-          f'<animateTransform attributeName="transform" type="translate" values="0 0;0 0;3 -3;0 0" keyTimes="0;.7;.85;1" '
+    H = 84
+    doc = Doc(f"btn-{key}", H, theme, f"{label} — {handle}", wide=THIRD_W, narrow=THIRD_N, rx=42,
+              stroke=THEMES[theme]["gold"], stroke_op=.7)
+    t = doc.t
+
+    def arrow(s, cx, cy, r, sz):
+        return (f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none" stroke="{t["line2"]}"/>'
+                f'<g>{arrow_ne(cx - sz / 2, cy - sz / 2, sz, t["gold"], 1.6)}'
+                f'<animateTransform attributeName="transform" type="translate" values="0 0;0 0;3 -3;0 0" keyTimes="0;.7;.85;1" '
+                f'dur="3s" begin="{i * .45:.2f}s" repeatCount="indefinite"/></g>')
+
+    s = doc.d
+    s.add(s.text(30, 45, label, "serif", 31, "ink", ls=-.3))
+    s.add(s.text(31, 63, handle, "mono", 9.8, "ink3", ls=.6))
+    s.add(arrow(s, THIRD_W - 43, H / 2, 21, 13))
+    s = doc.m
+    s.add(s.text(THIRD_N / 2, 39, label, "serif", 21, "ink", anchor="middle", ls=-.2))
+    s.add(f'<g>{arrow_ne(THIRD_N / 2 - 5, 51, 10, t["gold"], 1.5)}'
+          f'<animateTransform attributeName="transform" type="translate" values="0 0;0 0;2.5 -2.5;0 0" keyTimes="0;.7;.85;1" '
           f'dur="3s" begin="{i * .45:.2f}s" repeatCount="indefinite"/></g>')
-    return s
+    return doc
 
 
 def footer(theme):
-    W, H = 1200, 340
-    s = SVG("footer", W, H, theme, "I am mentoring to learn, and learning to lead.",
-            "Giorgi Khiladze · Batumi, Georgia. Set in Instrument Serif, Inter and JetBrains Mono.")
-    t = s.t
-    clip = plate(s, glow=(600, 360, 560, .9))
-    m = hmask(s, [(0, 0), (.22, 1), (.78, 1), (1, 0)])
-    s.add(f'<g clip-path="url(#{clip})">')
-    waves(s, y0=214, y1=332, count=17, seed=4, amp0=3, amp1=13, mask=m, op0=.12, op1=.7, dur=90, breathe=4)
-    s.add("</g>")
-    frame(s)
-    s.add(s.text(48, 62, "COLOPHON", "mono", 11.5, "gold", ls=2.2))
-    s.add(s.text(1152, 62, "SET IN INSTRUMENT SERIF · INTER · JETBRAINS MONO", "mono", 11, "ink3", anchor="end", ls=2))
-    s.add(s.text(600, 140, "“I am mentoring to learn, and learning to lead.”", "serifI", 46, "ink", anchor="middle", ls=-.3))
-    s.add(s.text(600, 184, "GIORGI KHILADZE  ·  BATUMI, GEORGIA", "mono", 11.5, "ink3", anchor="middle", ls=2.6))
-    return s
+    H = 300
+    doc = Doc("footer", H, theme, QUOTE, "Giorgi Khiladze · Batumi, Georgia. Set in Instrument Serif, Inter and JetBrains Mono.")
+    s = doc.d
+    scenes.seascape(s, horizon=214, sun_x=WIDE / 2, sun_r=74, bottom=H, fade=(0, .16), seed=4, count=13, glitter=22,
+                    sink=.72, ship=False, rings=False, gulls=False, star_box=(16, WIDE - 16, 16, 196))
+    s.add(corner_marks(s))
+    s.add(s.label(36, 46, "COLOPHON", "gold", 10.5, 1.8, font="monoM"))
+    s.add(s.label(810, 46, "SET IN INSTRUMENT SERIF · INTER · JETBRAINS MONO", "ink3", 10, 1.6, anchor="end"))
+    s.add(s.text(WIDE / 2, 124, f"“{QUOTE}”", "serifI", 41, "ink", anchor="middle", ls=-.2))
+    s.add(s.label(WIDE / 2, 160, "GIORGI KHILADZE  ·  BATUMI, GEORGIA", "ink3", 10.5, 2.4, anchor="middle"))
+    s = doc.m
+    scenes.seascape(s, horizon=222, sun_x=NARROW / 2, sun_r=52, bottom=H, fade=(0, .1), seed=4, count=11, glitter=16,
+                    sink=.72, ship=False, rings=False, gulls=False, star_box=(10, NARROW - 10, 14, 204))
+    s.add(s.label(NARROW / 2, 32, "COLOPHON", "gold", 9.5, 1.6, anchor="middle", font="monoM"))
+    for i, L in enumerate(["“I am mentoring to learn,", "and learning to lead.”"]):
+        s.add(s.text(NARROW / 2, 82 + i * 34, L, "serifI", 28, "ink", anchor="middle", ls=-.2))
+    s.add(s.label(NARROW / 2, 150, "GIORGI KHILADZE · BATUMI", "ink3", 9.5, 1.8, anchor="middle"))
+    return doc
 
 
 # ──────────────────────────────── DATA ─────────────────────────────────
+NOW = [("building", "SportGen — a multi-sport SaaS ecosystem"),
+       ("shipping", "Kvali — open-source agent progress tracker"),
+       ("shipped", "Zoy Toy · Artisser · FixMob"),
+       ("teaching", "JavaScript & React @ 10x Academy"),
+       ("into", "shaders, scroll scenes, clean architecture")]
+NOW_SHORT = [("", "building SportGen — multi-sport SaaS"),
+             ("", "shipping Kvali — agent progress tracker"),
+             ("", "shipped Zoy Toy · Artisser · FixMob"),
+             ("", "teaching JS & React @ 10x Academy"),
+             ("", "into shaders, scroll scenes & motion")]
+
+
 SPORTGEN = dict(
-    title="SportGen", domain="sportgen.org",
-    tagline="Multi-sport SaaS ecosystem — 8 apps (4 web + 4 mobile) for scouting, federation management, "
-            "CRM, coaches and referees, built around youth-sports training standards.",
-    extra="Ships a 30-criteria player evaluation framework with age-phase weighting and RAE correction.",
-    apps=["SCOUT PRO", "FMS", "CRM", "COACH", "REFEREE"],
-    tags=["NEXT.JS", "REACT NATIVE", "TYPESCRIPT", "POSTGRESQL", "TURBOREPO"])
+    no="01 / FLAGSHIP", status="NOW BUILDING", role="ARCHITECTURE · DESIGN · FRONTEND", role_short="NOW BUILDING",
+    title="SportGen", domain="sportgen.org", url="https://sportgen.org/",
+    tagline="Multi-sport SaaS ecosystem for youth sports, starting with Georgian football — eight apps "
+            "connecting federations, clubs, coaches, referees and scouts.",
+    extra="Apps: FMS (federations), CMS (clubs), Scout, Arena (tournaments), Web, Admin, Coach and Referee. "
+          "Ships a 30-criteria player evaluation framework with age-phase weighting and RAE correction.",
+    apps=[("FMS", "federations", False), ("CMS", "clubs", False), ("SCOUT", "scouting", False), ("ARENA", "tournaments", False),
+          ("WEB", "public site", False), ("ADMIN", "platform", False), ("COACH", "3 roles", True), ("REFEREE", "match day", True)],
+    tags=["NEXT.JS", "REACT NATIVE", "GRAPHQL", "TURBOREPO"], tags_m=["NEXT.JS", "REACT NATIVE", "TURBOREPO"],
+    line_m=["FMS · CMS · SCOUT · ARENA", "WEB · ADMIN · COACH · REFEREE"],
+    visual=visual_sportgen, detail=detail_sportgen, glow=(.8, .45, .62, .8))
+
+KVALI = dict(
+    no="02 / OPEN SOURCE", role="MIT · IN YOUR EDITOR, TERMINAL AND PHONE", role_short="MIT LICENSED",
+    title="Kvali", aka=[("კვალი", "gold", "geo"), (" — Georgian for “trace”", "ink3")], domain="webGrandpa/kvali", url="https://github.com/webGrandpa/kvali",
+    tagline="One progress bar for every AI coding agent — the plan, the current step, time left, tokens and plan "
+            "limits. Local and read-only: it reads what each agent already writes to disk.",
+    extra="Reads Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot, Cline, Roo Code, Kilo Code and OpenCode, "
+          "and anything that follows AGENTS.md. Install: npx @kvali/cli, or search Kvali in your editor's extensions.",
+    tags=["TYPESCRIPT", "VS CODE EXTENSION", "CLI", "PREACT"], tags_m=["TYPESCRIPT", "VS CODE", "CLI"],
+    line_m=["$ npx @kvali/cli"],
+    visual=visual_kvali, detail=detail_kvali, flip=True, glow=(.2, .5, .62, .8))
+
+ZOYTOY = dict(
+    no="03 / E-COMMERCE", role="DESIGN · FULL STACK", role_short="FULL STACK",
+    line_m=["RENTALS · 4 MINI-GAMES · KA / RU / EN"],
+    title="Zoy Toy", domain="zoytoy.vercel.app", url="https://zoytoy.vercel.app/",
+    tagline="Online shop for a toy store in Batumi — pre-loved toys from the USA and Europe, rentals, "
+            "and mini-games that win real discounts.",
+    extra="Storefront and admin in one Next.js app with Payload CMS; four mini-games, each round replayed on the server; "
+          "orders arrive in Telegram with one-tap status buttons; Georgian, Russian and English.",
+    tags=["NEXT.JS", "PAYLOAD CMS", "POSTGRESQL", "TURBOREPO"], tags_m=["NEXT.JS", "PAYLOAD CMS", "POSTGRES"],
+    visual=visual_zoy, glow=(.8, .55, .62, .75),
+    detail=facts(["Storefront + admin in one Next.js app, on Payload CMS",
+                  "4 mini-games — every round replayed on the server",
+                  "Orders land in Telegram with one-tap status buttons",
+                  "Georgian, Russian and English from day one"]))
+
 
 CARDS = {
-    "artisser": dict(label="02 / DESIGN + FRONTEND", title="Artisser", domain="artisser.io",
-                     tagline="Engineering-studio website built around a starling-murmuration concept — "
-                             "interactive flock, engraved plates, light/dark theme.",
-                     tags=["UI/UX DESIGN", "FRONTEND", "MOTION"], illus=illus_artisser),
-    "fixmob": dict(label="03 / DESIGN + FRONTEND", title="FixMob", domain="fixmob.ge",
+    "artisser": dict(label="04 / DESIGN + FRONTEND", title="Artisser", domain="artisser.io", url="https://www.artisser.io/",
+                     tagline="Engineering-studio website built around a starling murmuration — "
+                             "interactive flock, engraved plates.",
+                     tagline_m="Engineering-studio site built around a starling murmuration — interactive flock, engraved plates.",
+                     tags=["UI/UX DESIGN", "FRONTEND", "MOTION"], illus=scenes.illus_artisser),
+    "fixmob": dict(label="05 / DESIGN + FRONTEND", title="FixMob", domain="fixmob.ge", url="https://www.fixmob.ge/",
                    tagline="Phone repair studio in Batumi — trilingual site with a scroll-driven "
                            "phone-anatomy story.",
-                   tags=["UI/UX DESIGN", "FRONTEND", "KA · EN · RU"], illus=illus_fixmob),
-    "densi": dict(label="04 / SITE + MANAGEMENT SYSTEM", title="DENSI", domain="view live",
+                   tags=["UI/UX DESIGN", "FRONTEND", "KA · EN · RU"], illus=scenes.illus_fixmob),
+    "densi": dict(label="06 / SITE + MANAGEMENT SYSTEM", title="DENSI", domain="view live",
+                  url="https://dental-clinic-densi.vercel.app/",
                   tagline="Dental clinic, end to end — cinematic 300-frame scroll hero, "
                           "patient CRM and appointment booking.",
-                  tags=["REACT", "GSAP", "NEXT.JS", "SUPABASE"], illus=illus_densi),
-    "fitfactory": dict(label="05 / PLATFORM + WEBGL", title="Fit Factory", domain="view live",
+                  tags=["REACT", "GSAP", "NEXT.JS", "SUPABASE"], illus=scenes.illus_densi),
+    "fitfactory": dict(label="07 / PLATFORM + WEBGL", title="Fit Factory", domain="view live",
+                       url="https://fitfactory-webgrandpas-projects.vercel.app/ka",
                        tagline="Management platform for a sports complex, fronted by a custom "
                                "WebGL shader hero.",
-                       tags=["REACT", "WEBGL", "GLSL"], illus=illus_fitfactory),
+                       tags=["REACT", "WEBGL", "GLSL"], illus=scenes.illus_fitfactory),
+    "fincotime": dict(label="08 / WORKFORCE", title="FincoTime", domain="view live", url="https://fincotime.vercel.app/",
+                      tagline="Bilingual workforce management — tasks and notifications with live translation.",
+                      tags=["NEXT.JS", "SUPABASE", "TRANSLATE API"], illus=scenes.illus_fincotime),
+    "overtap": dict(label="09 / ON GOOGLE PLAY", title="overtap", domain="google play",
+                    url="https://play.google.com/store/apps/details?id=com.giorgikhiladze.overtapme&hl=en",
+                    tagline="Mobile game — multiplayer, duel and competitive bill-splitting modes.",
+                    tags=["REACT NATIVE", "FIREBASE"], illus=scenes.illus_overtap),
 }
 
-MINIS = {
-    "fincotime": dict(label="06 / ALSO SHIPPED", title="FincoTime",
-                      tagline="Bilingual workforce management — tasks & notifications with live translation.",
-                      tags=["NEXT.JS", "SUPABASE", "GOOGLE TRANSLATE API"], illus=illus_fincotime),
-    "overtap": dict(label="07 / ON GOOGLE PLAY", title="overtap",
-                    tagline="Mobile game — multiplayer, duel and competitive bill-splitting modes.",
-                    tags=["REACT NATIVE", "FIREBASE"], illus=illus_overtap),
-}
+ABOUT_BODY = "From GLSL shaders and scroll-driven scenes to Postgres schemas and multi-tenant SaaS architecture."
+STATS = [("8", "", "apps in the SportGen ecosystem"),
+         ("9", "", "AI coding agents read by Kvali, my open-source tracker"),
+         ("6", "yrs", "operating critical systems at Batumi Oil Terminal"),
+         ("10", "×", "explore tenfold for every concept taught")]
+STATS_SHORT = ["apps in the SportGen ecosystem", "AI coding agents read by Kvali", "operating critical systems",
+               "explored for every concept taught"]
+
+BENCH = [
+    dict(title="Booking SaaS", short="Multi-tenant booking engine + widget",
+         body="Multi-tenant booking engine — standalone availability core, embeddable widget, "
+              "DB-level double-booking prevention. Team of 3.",
+         stack=["TypeScript", "PostgreSQL", "RLS"]),
+    dict(title="lifeOS · Task Tracker", title_m="lifeOS", short="Life system + habit tracker, neobrutalist",
+         body="Personal life system and habit tracker with flexible repeat intervals, "
+              "styled in neobrutalism / neumorphism.",
+         stack=["React Native", "Firebase"]),
+    dict(title="OTP Gateway", short="SMS gateway on a spare Android phone",
+         body="Self-hosted SMS gateway on a spare Android phone — OTP verification "
+              "without paid SMS APIs.",
+         stack=["Node.js", "Android"]),
+]
 
 HEADERS = [
     ("about", "01", "About", "THE SHORT VERSION"),
-    ("work", "02", "Selected work", "5 FEATURED · 2 MORE SHIPPED · 3 IN PROGRESS"),
+    ("work", "02", "Selected work", "3 FEATURED · 6 MORE SHIPPED · 3 IN PROGRESS"),
     ("how", "03", "How I work", "4 PRINCIPLES"),
     ("toolkit", "04", "Toolkit", "GROUPED BY LAYER"),
     ("path", "05", "Path", "OPERATOR · MENTOR · INSTRUCTOR"),
-    ("signal", "06", "Signal", "LIVE FROM GITHUB"),
+    ("signal", "06", "Signal", "A YEAR ON GITHUB"),
     ("contact", "07", "Contact", "SAY HELLO"),
 ]
 
+# (title, body, body for phones)
 HOW = [
-    ("Design → code", "One pair of hands: I design the interface and build it, so nothing gets lost in handoff."),
-    ("Monorepo by default", "pnpm + Turborepo. SportGen alone spans an 8-app ecosystem in one workspace."),
+    ("Design → code", "One pair of hands: I design the interface and build it, so nothing gets lost in handoff.",
+     "I design the interface and build it — nothing lost in handoff."),
+    ("Monorepo by default", "pnpm + Turborepo. SportGen alone spans an 8-app ecosystem in one workspace.",
+     "pnpm + Turborepo. SportGen alone is 8 apps in one workspace."),
     ("AI-assisted engineering", "Codebases onboarded for Claude Code — CLAUDE.md router, conventions and architecture "
-                                "docs — plus a nightly senior code-review bot sweeping every app."),
+                                "docs — plus a nightly senior code-review bot sweeping every app.",
+     "Codebases onboarded for Claude Code, plus a nightly code-review bot."),
     ("Docs before code", "Build briefs, architecture decisions and handoff documents come first. "
-                         "Code follows the plan, not the other way round."),
+                         "Code follows the plan, not the other way round.",
+     "Briefs and architecture decisions first. Code follows the plan."),
 ]
 
+# (symbol, name) — a home-made periodic table, no logos
 TOOLKIT = [
-    ("INTERFACE", ["TypeScript", "JavaScript", "React", "Next.js", "Tailwind CSS", "Sass", "Vite"]),
-    ("MOTION & GRAPHICS", ["GSAP", "Framer Motion", "Lenis", "Three.js", "WebGL · GLSL", "Remotion", "After Effects"]),
-    ("DATA & BACKEND", ["Node.js", "PostgreSQL · RLS", "Supabase", "Firebase", "Prisma"]),
-    ("MOBILE & TOOLING", ["React Native", "pnpm", "Turborepo", "Git", "Jira", "Claude Code"]),
+    ("INTERFACE", [("Ts", "TypeScript"), ("Js", "JavaScript"), ("Re", "React"), ("Nx", "Next.js"), ("Tw", "Tailwind CSS"),
+                   ("Sa", "Sass"), ("Vi", "Vite")]),
+    ("MOTION & GRAPHICS", [("Gs", "GSAP"), ("Fm", "Framer Motion"), ("Le", "Lenis"), ("Th", "Three.js"), ("Gl", "WebGL · GLSL"),
+                           ("Rm", "Remotion"), ("Ae", "After Effects")]),
+    ("DATA & BACKEND", [("No", "Node.js"), ("Pg", "PostgreSQL"), ("Sb", "Supabase"), ("Fb", "Firebase"), ("Pr", "Prisma"),
+                        ("Pl", "Payload CMS")]),
+    ("MOBILE & TOOLING", [("Rn", "React Native"), ("Pn", "pnpm"), ("Tr", "Turborepo"), ("Gi", "Git"), ("Ji", "Jira"),
+                          ("Cc", "Claude Code")]),
 ]
 
 PATH = [
     ("NOW", "Programming Instructor", "10X ACADEMY · TENIXI LLC", "Teaching JavaScript & React. For every concept taught, I explore tenfold."),
+    ("NOW", "Frontend Developer", "SPORTGEN · ARCHITECTURE, DESIGN, FRONTEND", "Designing and building the eight apps of a multi-sport ecosystem."),
     ("EARLIER", "Mentor", "10X ACADEMY", "Same team, earlier role — mentoring to learn."),
     ("2020 — 2026", "Operator", "BATUMI OIL TERMINAL", "Complex systems where failure is not an option. That discipline came with me."),
 ]
+PATH_ORG_SHORT = ["10X ACADEMY · TENIXI LLC", "SPORTGEN · DESIGN + FRONTEND", "10X ACADEMY", "BATUMI OIL TERMINAL"]
 LANGS = [("Georgian", "native"), ("Russian", "C2"), ("English", "B2"), ("Turkish", "A2")]
 
 BUTTONS = [("linkedin", "LinkedIn", "in/giorgi-khiladze"), ("instagram", "Instagram", "@goga.khilo"),
            ("email", "Email", "goga.khilo@gmail.com")]
+LINKS = ["https://www.linkedin.com/in/giorgi-khiladze-55bab334a/", "https://instagram.com/goga.khilo", "mailto:goga.khilo@gmail.com"]
+QUOTE = "I am mentoring to learn, and learning to lead."
 
 
-def build():
-    os.makedirs(OUT, exist_ok=True)
+def plates(theme):
+    return {
+        "hero": lambda: hero(theme),
+        "about": lambda: about(theme),
+        **{f"h-{h[0]}": (lambda h=h: header(theme, *h)) for h in HEADERS},
+        "card-sportgen": lambda: feature(theme, "sportgen", SPORTGEN),
+        "card-kvali": lambda: feature(theme, "kvali", KVALI),
+        "card-zoytoy": lambda: feature(theme, "zoytoy", ZOYTOY),
+        **{f"card-{k}": (lambda k=k, d=d: card(theme, k, d)) for k, d in CARDS.items()},
+        "bench": lambda: bench(theme),
+        "how": lambda: how(theme),
+        "toolkit": lambda: toolkit(theme),
+        "path": lambda: path_plate(theme),
+        "signal": lambda: signal(theme),
+        **{f"btn-{b[0]}": (lambda b=b, i=i: button(theme, *b, i)) for i, b in enumerate(BUTTONS)},
+        "footer": lambda: footer(theme),
+    }
+
+
+# ─────────────────────────────── README ────────────────────────────────
+def pic(name, alt, width="100%", href=None, indent="  "):
+    """<picture> that swaps the dark and light plate with GitHub's theme."""
+    img = (f'<picture><source media="(prefers-color-scheme: dark)" srcset="assets/{name}-dark.svg">'
+           f'<img src="assets/{name}-light.svg" width="{width}" alt="{alt}"></picture>')
+    return f'{indent}<a href="{href}">{img}</a>' if href else f"{indent}{img}"
+
+
+def esc(s):
+    return s.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def spoken(s):
+    """A caps-set label the way a sentence would write it — for alt text and <desc>."""
+    out = s.title()
+    for was, now in (("Llc", "LLC"), ("Sportgen", "SportGen"), ("10X", "10x")):
+        out = out.replace(was, now)
+    return out
+
+
+def readme():
+    def section(key):
+        h = next(h for h in HEADERS if h[0] == key)
+        return pic(f"h-{key}", f"{h[1]} — {h[2]}", indent="")
+
+    def feat(key, d):
+        return f'<p>\n{pic(f"card-{key}", esc(d["title"] + " — " + d["tagline"] + " " + d.get("extra", "")).strip(), href=d["url"])}\n</p>'
+
+    def pair(a, b):
+        rows = [pic(f"card-{k}", esc(f'{CARDS[k]["title"]} — {CARDS[k]["tagline"]}'), "49%", CARDS[k]["url"]) for k in (a, b)]
+        return '<p align="center">\n' + "\n".join(rows) + "\n</p>"
+
+    stats = stats_text()
+    out = [
+        "<!--\n  Every visual below lives in /assets and is generated by design/build.py\n"
+        "  (dark + light variants — GitHub swaps them through <picture>), and so is this file.\n"
+        "  Edit copy/projects in design/build.py → run `python3 design/build.py` → commit.\n"
+        "  The plates are fluid: each one carries a desktop and a phone layout and picks by its own width.\n-->",
+        f'<p align="center">\n{pic("hero", "Giorgi Khiladze — frontend developer &amp; designer · Batumi, Georgia")}\n</p>',
+        section("about"),
+        f'<p>\n{pic("about", esc(f"I design interfaces — and build everything behind them. {ABOUT_BODY} {stats}."))}\n</p>',
+        section("work"),
+        feat("sportgen", SPORTGEN), feat("kvali", KVALI), feat("zoytoy", ZOYTOY),
+        pair("artisser", "fixmob"), pair("densi", "fitfactory"), pair("fincotime", "overtap"),
+        "<p>\n" + pic("bench", esc("In progress — " + " ".join(f'{b["title"]}: {b["body"]} ({", ".join(b["stack"])}).' for b in BENCH))) + "\n</p>",
+        section("how"),
+        "<p>\n" + pic("how", esc(" ".join(f"{a.replace('→', 'to')}: {b}" for a, b, _ in HOW))) + "\n</p>",
+        section("toolkit"),
+        "<p>\n" + pic("toolkit", esc(" ".join(f"{g.title()}: {', '.join(nm for _, nm in items)}." for g, items in TOOLKIT))) + "\n</p>",
+        section("path"),
+        "<p>\n" + pic("path", esc(" ".join(f"{spoken(p_)}: {r}, {spoken(o)}." for p_, r, o, _ in PATH)
+                                  + " Languages: " + ", ".join(f"{a} {b}" for a, b in LANGS) + ".")) + "\n</p>",
+        section("signal"),
+        "<p>\n" + pic("signal", "Contribution calendar for the last twelve months") + "\n</p>",
+        section("contact"),
+        '<p align="center">\n' + "\n".join(pic(f"btn-{k}", lab, "32%", href) for (k, lab, _), href in zip(BUTTONS, LINKS)) + "\n</p>",
+        "<p>\n" + pic("footer", esc(f"“{QUOTE}” — Giorgi Khiladze, Batumi")) + "\n</p>",
+    ]
+    return "\n\n".join(out) + "\n"
+
+
+def build(only=None):
+    os.makedirs(OUT_DIR, exist_ok=True)
     total = 0
     for theme in THEMES:
-        plates = [hero(theme), about(theme), flagship(theme, SPORTGEN), how(theme, HOW),
-                  toolkit(theme, TOOLKIT), path_plate(theme, PATH, LANGS), footer(theme)]
-        plates += [header(theme, *h) for h in HEADERS]
-        plates += [card(theme, k, d) for k, d in CARDS.items()]
-        plates += [mini(theme, k, d) for k, d in MINIS.items()]
-        plates += [button(theme, *b, i) for i, b in enumerate(BUTTONS)]
-        for p in plates:
-            path = os.path.join(OUT, f"{p.name}-{theme}.svg")
+        for key, make in plates(theme).items():
+            if only and not any(key == o or key.startswith(o + "-") for o in only):
+                continue
+            p = make()
+            path = os.path.join(OUT_DIR, f"{p.name}-{theme}.svg")
             data = p.render()
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(data)
             total += len(data.encode())
             print(f"  {p.name}-{theme}.svg  {len(data.encode()) / 1024:6.1f} KB")
     print(f"total {total / 1024:.0f} KB")
+    if not only:
+        keep = {f"{k}-{th}.svg" for th in THEMES for k in plates(th)}
+        for f in sorted(os.listdir(OUT_DIR)):
+            if f.endswith(".svg") and f not in keep:
+                os.remove(os.path.join(OUT_DIR, f))
+                print(f"  removed stale {f}")
+        with open(os.path.join(HERE, "..", "README.md"), "w", encoding="utf-8") as fh:
+            fh.write(readme())
+        print("README.md written")
 
 
 if __name__ == "__main__":
-    build()
+    build([a for a in sys.argv[1:] if not a.startswith("-")] or None)
