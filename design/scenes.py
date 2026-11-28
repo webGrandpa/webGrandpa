@@ -680,31 +680,101 @@ def zoy_playroom(s, x, y, w, h, compact=False):
     s.add(f'<rect x="{n(x + .5)}" y="{n(y + .5)}" width="{n(w - 1)}" height="{n(h - 1)}" rx="15.5" fill="none" stroke="{t["line"]}"/>')
 
 
-# ─────────────────────────── card illustrations ────────────────────────
+# ─────────────────────────── project sheets ────────────────────────────
+# One panel per project, all in the same frame: a raised sheet with a header line and a caption at its foot.
+# Each draws a full-size panel (the wide plate) and a compact one (the phone plate).
 
 
-def illus_artisser(s, x, y, w, h, compact=False):
-    """A starling murmuration: one flock, no leader, folding along a figure-eight."""
+def sheet(s, x, y, w, h, title=None, meta=None, foot=None, rx=14):
+    """The frame the project panels share. It leaves a clip group open — the caller closes it with s.add("</g>")."""
     t = s.t
-    sig = s.t["gold"]                      # the flock's few marked birds
-    cx, cy = x + w / 2, y + h / 2 - (0 if compact else 6)
-    a, b = (w * .39, h * .76) if not compact else (w * .39, h * .7)
+    cid = clip_rect(s, x, y, w, h, rx)
+    s.add(f'<rect x="{n(x + .5)}" y="{n(y + .5)}" width="{n(w - 1)}" height="{n(h - 1)}" rx="{rx}" fill="{t["bg2"]}" stroke="{t["line"]}"/>'
+          f'<g clip-path="url(#{cid})">')
+    if title:
+        s.add(s.text(x + 16, y + 26, title, "monoM", 9.5, "ink3", ls=1.5))
+        s.add(f'<path d="M{n(x + 16)} {n(y + 38.5)}H{n(x + w - 16)}" stroke="{t["line"]}"/>')
+    if meta:
+        s.add(s.text(x + w - 16, y + 26, meta, "monoM", 9.5, "gold", ls=1.2, anchor="end"))
+    if foot:
+        s.add(s.label(x + w / 2, y + h - 17, foot, "ink3", 8.6, 1.3, anchor="middle"))
+
+
+def show(windows, dur):
+    """Opacity animation that shows something during the given (from, to) fractions of a cycle, and hides it otherwise."""
+    v, kt = [], []
+    edge = 0.0
+    for a, b in sorted(windows):
+        if a > edge or not kt:
+            if a > 0:
+                v.append("0")
+                kt.append(edge)
+        v.append("1")
+        kt.append(a)
+        edge = b
+    if edge < 1:
+        v.append("0")
+        kt.append(edge)
+    if kt[0] != 0:
+        kt[0] = 0.0
+    return (f'<animate attributeName="opacity" values="{";".join(v)}" keyTimes="{";".join(f"{k:.4f}" for k in kt)}" '
+            f'calcMode="discrete" dur="{dur}s" repeatCount="indefinite"/>')
+
+
+# ── Artisser ────────────────────────────────────────────────────────────
+PERCHED = ('<ellipse rx="3.8" ry="2.5" transform="rotate(-32)"/><circle cx="2.9" cy="-3" r="1.8"/>'
+           '<path d="M4.3 -3.5l2.4 .6l-2.3 .7zM-2.5 1.3l-3.9 3.2l1.3 .5l3.5 -2.6z"/>')
+
+
+def artisser_plate(s, x, y, w, h, compact=False):
+    """A plate in the site's own manner: the murmuration overhead, starlings gathering on the wires below."""
+    t = s.t
+    if compact:
+        sheet(s, x, y, w, h, rx=12)
+        cx, cy, a, b, count, k = x + w / 2, y + 58, w * .37, 84, 80, .72
+        wy, inset, sag = y + h - 48, 26, 11
+    else:
+        sheet(s, x, y, w, h, "MURMURATION", "n = 150", "EVERY BIRD FOLLOWS ITS 7 NEAREST · NO LEADER")
+        cx, cy, a, b, count, k = x + w / 2, y + 134, w * .35, 150, 150, 1.2
+        wy, inset, sag = y + 252, 44, 18
+    # the wires: two poles, two sagging lines, the starlings that have already come down
+    p0, p1 = x + inset, x + w - inset
+    for px in (p0, p1):
+        s.add(f'<path d="M{n(px)} {n(wy - 12)}V{n(wy + 46 if not compact else y + h)}M{n(px - 9)} {n(wy)}h18M{n(px - 6)} {n(wy + 20)}h12" fill="none" '
+              f'stroke="{t["ink3"]}" stroke-width="1.3" stroke-linecap="round"/>')
+    mid = (p0 + p1) / 2
+    s.add(f'<path d="M{n(p0)} {n(wy)}Q{n(mid)} {n(wy + 2 * sag)} {n(p1)} {n(wy)}" fill="none" stroke="{t["ink3"]}"/>'
+          f'<path d="M{n(p0)} {n(wy + 20)}Q{n(mid)} {n(wy + 20 + 1.6 * sag)} {n(p1)} {n(wy + 20)}" fill="none" stroke="{t["line3"]}"/>')
+    spots = (.12, .19, .3, .37, .5, .58, .7, .81, .88) if not compact else (.16, .3, .42, .63, .8)
+    for i, u in enumerate(spots):
+        bx, by = p0 + (p1 - p0) * u, wy + 4 * sag * u * (1 - u)
+        col = t["gold"] if i == (3 if not compact else 2) else t["ink"]
+        hop = (f'<animateTransform attributeName="transform" type="translate" values="0 0;0 -3.5;0 0;0 0" keyTimes="0;.025;.05;1" '
+               f'dur="{6 + i * 1.7:.1f}s" begin="{i * .9:.1f}s" repeatCount="indefinite"/>') if i % 2 == 0 else ""
+        s.add(f'<g transform="translate({n(bx)} {n(by - 2.7)}) scale({-1 if i % 3 == 1 else 1} 1)"><g fill="{col}">{hop}{PERCHED}</g></g>')
+    rnd = random.Random(7)
+    if not compact:                      # the ground, ruled the way an engraver lays a tone
+        rows = 6
+        for r in range(rows):
+            yy = wy + 46 + r * 6
+            dash = f"{rnd.randint(8, 26)} {rnd.randint(2, 5)} {rnd.randint(3, 12)} {rnd.randint(2, 6)}"
+            s.add(f'<path d="M{n(x + 12)} {n(yy)}H{n(x + w - 12)}" stroke="{t["line3"]}" stroke-opacity="{.3 + .6 * r / (rows - 1):.2f}" '
+                  f'stroke-dasharray="{dash}" stroke-dashoffset="{rnd.randint(0, 30)}"/>')
+    # the flock: one closed path, every bird on it a little late and a little off
     pts = [(cx + a * math.sin(th), cy + b * math.sin(th) * math.cos(th)) for th in (math.tau * i / 72 for i in range(72))]
     fp = s.uid("fp")
     s.add(f'<path id="{fp}" d="{smooth(pts, closed=True)}" fill="none" stroke="{t["line2"]}" stroke-dasharray="1.5 7" stroke-linecap="round"/>')
-    rnd = random.Random(7)
     dur = 15
     bird = "M-2.6 0L1.9 -1.5L.9 0L1.9 1.5Z"
     out = []
-    for _ in range(150 if not compact else 70):
+    for _ in range(count):
         lag = rnd.random() ** 1.35 * (3.9 if not compact else 3.2)
         rho, phi = math.sqrt(rnd.random()), rnd.uniform(0, math.tau)
-        k = 1 if not compact else .6
         ox, oy = 17 * k * rho * math.cos(phi), 12 * k * rho * math.sin(phi)
         sc = rnd.uniform(.75, 1.25) if rnd.random() < .85 else rnd.uniform(1.3, 1.7)
         if compact:
             sc *= .85
-        col = sig if rnd.random() < .2 else t["ink"]
+        col = t["gold"] if rnd.random() < .2 else t["ink"]
         out.append(
             f'<g><animateTransform attributeName="transform" type="translate" '
             f'values="{n(ox)} {n(oy)};{n(ox * 1.9)} {n(oy * .5)};{n(ox * .6)} {n(oy * 1.7)};{n(ox)} {n(oy)}" '
@@ -712,15 +782,22 @@ def illus_artisser(s, x, y, w, h, compact=False):
             f'<path d="{bird}" transform="scale({sc:.2f})" fill="{col}" opacity="{rnd.uniform(.55, 1):.2f}">'
             f'<animateMotion dur="{dur}s" begin="-{lag:.2f}s" rotate="auto" repeatCount="indefinite"><mpath xlink:href="#{fp}"/></animateMotion></path></g>')
     s.add("".join(out))
-    if not compact:
-        s.add(s.label(x + 16, y + h - 14, "MURMURATION · n = 150 · NO LEADER", "ink3", 9, 1.5))
+    s.add("</g>")
 
 
-def illus_fixmob(s, x, y, w, h, compact=False):
-    """Exploded phone anatomy — layers separate, get diagnosed, snap back."""
+# ── FixMob ──────────────────────────────────────────────────────────────
+FIX_STEPS = ["Screen replacement", "Motherboard repair", "Battery replacement", "Water damage"]      # the site's own four
+
+
+def fixmob_sheet(s, x, y, w, h, compact=False):
+    """The site's scroll story: a phone taken apart layer by layer, step by step, then put back repaired."""
     t = s.t
-    sc = .7 if not compact else .5
-    cx, cy = (x + w * .26, y + h * .76) if not compact else (x + w * .5, y + h * .74)
+    if compact:
+        sheet(s, x, y, w, h, rx=12)
+        cx, cy, sc, ge = x + 84, y + 124, .5, 26
+    else:
+        sheet(s, x, y, w, h, "PHONE ANATOMY", "5 LAYERS", "SCROLL TO TAKE IT APART")
+        cx, cy, sc, ge = x + 104, y + 222, .78, 33
     iso = "matrix(.866 .5 -.866 .5 0 0)"
     ns = 'vector-effect="non-scaling-stroke"'
     body = 'x="-45" y="-90" width="90" height="180" rx="14"'
@@ -750,36 +827,74 @@ def illus_fixmob(s, x, y, w, h, compact=False):
         ("GLASS", f'<rect {body} fill="{t["ink"]}" fill-opacity=".04" stroke="{t["gold"]}" stroke-width="1.3" {ns}/>'
                   f'<path d="M-30 60L28 -78" stroke="{t["ink"]}" stroke-opacity=".16" {ns}/>'),
     ]
-    kt = "0;.14;.42;.62;.9;1"
+    # one cycle: whole → apart → (four steps) → together → repaired
+    T, OPEN, SHUT = 12, (.08, .22), (.76, .9)
+    kt = f"0;{OPEN[0]};{OPEN[1]};{SHUT[0]};{SHUT[1]};1"
     ks = f"{HOLD};{SNAP};{HOLD};{SNAP};{HOLD}"
-    dur, ga, ge = 8, 7, (24 if not compact else 22)
-    s.add(f'<g transform="translate({n(cx)} {n(cy)}) scale({sc})">')
+    # whole, the phone sits in the middle of the sheet; it moves aside as it opens, to make room for the stack and its labels
+    home = (x + w / 2 - cx, y + h / 2 - (8 if not compact else 0) - cy + 2 * 7 * sc) if not compact else (0, -18)
+    s.add(f'<g><animateTransform attributeName="transform" type="translate" values="{n(home[0])} {n(home[1])};{n(home[0])} {n(home[1])};0 0;0 0;'
+          f'{n(home[0])} {n(home[1])};{n(home[0])} {n(home[1])}" keyTimes="{kt}" calcMode="spline" keySplines="{ks}" dur="{T}s" repeatCount="indefinite"/>'
+          f'<g transform="translate({n(cx)} {n(cy)}) scale({sc})">')
     for zi, (name, shapes) in enumerate(layers):
-        a, e = -zi * ga, -zi * ge
+        a, e = -zi * 7, -zi * ge
         s.add(f'<g><animateTransform attributeName="transform" type="translate" values="0 {a};0 {a};0 {e};0 {e};0 {a};0 {a}" '
-              f'keyTimes="{kt}" calcMode="spline" keySplines="{ks}" dur="{dur}s" repeatCount="indefinite"/>')
+              f'keyTimes="{kt}" calcMode="spline" keySplines="{ks}" dur="{T}s" repeatCount="indefinite"/>')
         if not compact:
             s.add(f'<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{kt}" calcMode="spline" '
-                  f'keySplines="{ks}" dur="{dur}s" repeatCount="indefinite"/>'
+                  f'keySplines="{ks}" dur="{T}s" repeatCount="indefinite"/>'
                   f'<path d="M121 -22.5H176" stroke="{t["line3"]}" {ns}/><circle cx="121" cy="-22.5" r="2.6" fill="{t["gold"]}"/>' +
-                  s.text(184, -18, name, "monoM", 12.2, "ink2", ls=1.4) + "</g>")
+                  s.text(184, -18, name, "monoM", 12.2, "ink2", ls=1.4, attrs='data-own-space="1"') + "</g>")
         s.add(f'<g transform="{iso}">{shapes}</g></g>')
+    s.add("</g></g>")
+    # the step ticker, in step with the phone
+    span = (SHUT[1] - OPEN[0]) / len(FIX_STEPS)
+    wins = [(OPEN[0] + i * span, OPEN[0] + (i + 1) * span) for i in range(len(FIX_STEPS))]
+    done = [(0, OPEN[0]), (SHUT[1], 1)]
+    if compact:
+        rx_ = x + 164
+        s.add(s.label(rx_, y + 46, "PHONE ANATOMY", "ink3", 8.5, 1.3))
+        for i, (name, win) in enumerate(zip(FIX_STEPS, wins)):
+            first, second = name.split(" ", 1)
+            s.add(f'<g opacity="0">{show([win], T)}'
+                  + s.rich(rx_, y + 84, [(f"0{i + 1}", "gold", "monoB"), (" / 04", "ink3")], "mono", 11)
+                  + s.text(rx_, y + 108, first, "sansM", 13, "ink") + s.text(rx_, y + 125, second, "sansM", 13, "ink") + "</g>")
+        s.add(f'<g opacity="1">{show(done, T)}' + check(rx_ + 1, y + 78, 11, t["gold"], 1.8)
+              + s.text(rx_, y + 108, "Repaired", "sansM", 13, "ink") + s.text(rx_, y + 125, "original parts", "sans", 11.5, "ink3") + "</g>")
+    else:
+        ty = y + h - 56
+        s.add(f'<path d="M{n(x + 16)} {n(ty - 22.5)}H{n(x + w - 16)}" stroke="{t["line"]}"/>')
+        for i, (name, win) in enumerate(zip(FIX_STEPS, wins)):
+            s.add(f'<g opacity="0">{show([win], T)}'
+                  + s.rich(x + 16, ty, [(f"0{i + 1}", "gold", "monoB"), ("  / 04", "ink3")], "mono", 11)
+                  + s.text(x + 78, ty, name, "sansM", 13, "ink") + "</g>")
+        s.add(f'<g opacity="1">{show(done, T)}' + check(x + 18, ty - 5, 10, t["gold"], 1.8)
+              + s.text(x + 38, ty, "Repaired", "sansM", 13, "ink")
+              + s.text(x + 38 + tw("Repaired", "sansM", 13) + 8, ty, "original parts, with a warranty", "sans", 11.5, "ink3") + "</g>")
+        for i, win in enumerate(wins):                  # four pips that fill as the steps go by
+            px = x + w - 16 - (4 - i) * 16 + 4
+            s.add(f'<rect x="{n(px)}" y="{n(ty - 7)}" width="12" height="3" rx="1.5" fill="{t["line2"]}"/>'
+                  f'<rect x="{n(px)}" y="{n(ty - 7)}" width="12" height="3" rx="1.5" fill="{t["gold"]}" opacity="0">'
+                  f'{show([(0, OPEN[0]), (win[0], 1)] if i else [(0, 1)], T)}</rect>')
     s.add("</g>")
-    if not compact:
-        tx, ty = x + w - 142, y + h - 36
-        s.add(s.rich(tx, ty, [("$ ", "gold"), ("diagnose --all", "ink2")], "mono", 11.5))
-        s.add(check(tx + 1, ty + 14, 9, t["gold"]))
-        s.add(s.text(tx + 17, ty + 18.5, "system restored", "monoM", 11.5, "ink"))
 
 
+# ── DENSI ───────────────────────────────────────────────────────────────
 TOOTH = ("M-38 -42C-40 -66 -20 -74 -8 -66C-3 -63 3 -63 8 -66C20 -74 40 -66 38 -42C37 -22 31 -8 28 10"
          "C25 32 22 62 12 66C4 69 4 40 0 30C-4 40 -4 69 -12 66C-22 62 -25 32 -28 10C-31 -8 -37 -22 -38 -42Z")
 
 
-def illus_densi(s, x, y, w, h, compact=False):
-    """300-frame scroll hero: a tooth drawn frame by frame, with a counter and a film strip."""
+def densi_sheet(s, x, y, w, h, compact=False):
+    """The scroll hero as a contact sheet: one molar, three hundred frames, a counter that keeps turning."""
     t = s.t
-    tx, ty, tsc = (x + 96, y + h / 2 + 2, 1.08) if not compact else (x + w / 2, y + (h - 24) / 2, .8)
+    if compact:
+        sheet(s, x, y, w, h, rx=12)
+        tx, ty, tsc = x + 66, y + h / 2 + 2, .9
+        fx, fy, fs = x + 136, y + 82, 34
+    else:
+        sheet(s, x, y, w, h, "SCROLL-SCRUBBED HERO", "300 FRAMES", "WEBP FRAMES · LENIS + GSAP SCROLLTRIGGER")
+        tx, ty, tsc = x + 104, y + 160, 1.42
+        fx, fy, fs = x + 208, y + 134, 46
     sg, sc_ = s.uid("ts"), s.uid("tc")
     # the sheen crosses by animating x1/x2 (WebKit does not animate gradientTransform)
     s.d(f'<linearGradient id="{sg}" gradientUnits="userSpaceOnUse" x1="-100" y1="-80" x2="-60" y2="80">'
@@ -797,159 +912,294 @@ def illus_densi(s, x, y, w, h, compact=False):
           f'keySplines="{EASE};{HOLD};{EASE}" dur="6s" repeatCount="indefinite"/></path>'
           f'<path d="M-25 -40C-17 -50 -8 -48 0 -44C8 -48 17 -50 25 -40" fill="none" stroke="{t["ink3"]}" '
           f'vector-effect="non-scaling-stroke"/></g>')
-    # frame counter (odometer)
-    if not compact:
-        fx, fy, fs = x + 196, y + 88, 42
-    else:
-        fx, fy, fs = x + w / 2 - 34, y + h - 13, 15
+    # frame counter (an odometer)
     cw = fs * .6
-    if not compact:
-        s.add(s.label(fx, y + 42, "FRAME", "ink3", 10, 2))
+    s.add(s.label(fx, fy - fs - (4 if not compact else 2), "FRAME", "ink3", 10 if not compact else 8.5, 2))
     for col, (count, dur) in enumerate(((3, 30), (10, 10), (10, 1))):
         cid = clip_rect(s, fx + col * cw, fy - fs * .78, cw, fs * .98)
         vals = ";".join(f"0 {-i * fs}" for i in range(count))
         digits = "".join(s.text(fx + col * cw, fy + i * fs, str(i), "monoM", fs, "ink") for i in range(count))
         s.add(f'<g clip-path="url(#{cid})"><g><animateTransform attributeName="transform" type="translate" values="{vals}" '
               f'calcMode="discrete" dur="{dur}s" repeatCount="indefinite"/>{digits}</g></g>')
-    s.add(s.text(fx + 3 * cw + (8 if not compact else 4), fy, "/ 300", "mono", 17 if not compact else 10, "ink3"))
-    if compact:
-        return
-    bw = w - 196 - 18
+    s.add(s.text(fx + 3 * cw + (8 if not compact else 5), fy, "/ 300", "mono", 17 if not compact else 12, "ink3"))
+    bw = x + w - 16 - fx
     s.add(f'<rect x="{n(fx)}" y="{n(fy + 16)}" width="{n(bw)}" height="2" fill="{t["line2"]}"/>'
           f'<rect x="{n(fx)}" y="{n(fy + 16)}" width="0" height="2" fill="{t["gold"]}">'
           f'<animate attributeName="width" values="0;{n(bw)}" dur="30s" repeatCount="indefinite"/></rect>')
-    s.add(s.label(fx, fy + 38, "SCROLL-SCRUBBED HERO", "ink3", 9.5, 1.6))
-    # film strip
-    sx0, sy, fw, fh, gap, P = fx, y + h - 46, 40, 28, 7, 6
-    sc2 = clip_rect(s, sx0, sy - 10, x + w - 14 - sx0, fh + 20)
+    if not compact:                       # what drives it: the scroll wheel
+        mx, my = fx + .5, fy + 40.5
+        s.add(f'<rect x="{n(mx)}" y="{n(my)}" width="13" height="21" rx="6.5" fill="none" stroke="{t["ink3"]}"/>'
+              f'<circle cx="{n(mx + 6.5)}" cy="{n(my + 6)}" r="1.6" fill="{t["gold"]}">'
+              f'<animate attributeName="cy" values="{n(my + 6)};{n(my + 13)};{n(my + 6)}" keyTimes="0;.6;1" dur="1.8s" repeatCount="indefinite"/>'
+              f'<animate attributeName="opacity" values="1;.2;1" keyTimes="0;.6;1" dur="1.8s" repeatCount="indefinite"/></circle>')
+        s.add(s.label(fx + 24, my + 14.5, "SCROLL TO SCRUB", "ink3", 9, 1.5))
+    # the film strip
+    if compact:
+        sx0, sy, fw, fh, gap, P, last = fx, y + h - 50, 30, 22, 6, 6, 9
+    else:
+        sx0, sy, fw, fh, gap, P, last = x + 16, y + h - 90, 40, 30, 7, 6, 15
+    sc2 = clip_rect(s, sx0, sy - 10, x + w - 16 - sx0, fh + 20)
     frames = []
-    for i in range(13):
+    for i in range(last):
         xx = sx0 + i * (fw + gap)
         ang = -14 + (i % P) * 5.6
+        holes = "".join(f"M{n(xx + fw * f - 2.5)} {n(yy)}h5" for yy in (sy - 5, sy + fh + 5) for f in (.18, .5, .82))
         frames.append(f'<rect x="{xx + .5}" y="{sy + .5}" width="{fw - 1}" height="{fh - 1}" rx="3" fill="none" stroke="{t["line2"]}"/>'
-                      f'<path d="{TOOTH}" transform="translate({n(xx + fw / 2)} {n(sy + fh / 2)}) rotate({n(ang)}) scale(.16)" '
+                      f'<path d="{TOOTH}" transform="translate({n(xx + fw / 2)} {n(sy + fh / 2)}) rotate({n(ang)}) scale({n2(fh / 190)})" '
                       f'fill="none" stroke="{t["ink3"]}" vector-effect="non-scaling-stroke"/>'
-                      f'<path d="M{xx + 4} {sy - 5}h5M{xx + 17} {sy - 5}h5M{xx + 30} {sy - 5}h5M{xx + 4} {sy + fh + 5}h5M{xx + 17} {sy + fh + 5}h5M{xx + 30} {sy + fh + 5}h5" stroke="{t["line2"]}" stroke-width="2"/>')
-    s.add(f'<g clip-path="url(#{sc2})"><g><animateTransform attributeName="transform" type="translate" from="0 0" '
-          f'to="{-P * (fw + gap)} 0" dur="5s" repeatCount="indefinite"/>{"".join(frames)}</g></g>')
-    hx = sx0 + 2 * (fw + gap) - 3
-    s.add(f'<rect x="{hx}" y="{sy - 3}" width="{fw + 6}" height="{fh + 6}" rx="4" fill="none" stroke="{t["gold"]}" stroke-width="1.4"/>')
+                      f'<path d="{holes}" stroke="{t["line2"]}" stroke-width="2"/>')
+    step, slot, move = fw + gap, .9, .28                 # one frame at a time: hold, then advance
+    T2 = P * slot
+    vals, kts, kss = [], [], []
+    for i in range(P):
+        vals += [f"{-i * step} 0", f"{-i * step} 0"]
+        kts += [i * slot / T2, (i * slot + slot - move) / T2]
+        kss += [HOLD, SNAP]
+    vals.append(f"{-P * step} 0")
+    kts.append(1)
+    s.add(f'<g clip-path="url(#{sc2})"><g><animateTransform attributeName="transform" type="translate" values="{";".join(vals)}" '
+          f'keyTimes="{";".join(f"{k:.4f}" for k in kts)}" calcMode="spline" keySplines="{";".join(kss)}" dur="{T2:.1f}s" '
+          f'repeatCount="indefinite"/>{"".join(frames)}</g></g>')
+    hx = sx0 + (3 if not compact else 1) * (fw + gap) - 3
+    s.add(f'<rect x="{n(hx)}" y="{n(sy - 3)}" width="{fw + 6}" height="{fh + 6}" rx="4" fill="none" stroke="{t["gold"]}" stroke-width="1.4"/>')
+    s.add("</g>")
 
 
-def illus_fitfactory(s, x, y, w, h, compact=False):
-    """The real hero in miniature: a grainy gold wave travelling behind the wordmark."""
+# ── Fit Factory ─────────────────────────────────────────────────────────
+def fitfactory_sheet(s, x, y, w, h, compact=False):
+    """The hero in miniature: a grainy gold wave travelling behind the wordmark, and the shader lines that draw it."""
     t = s.t
     dark = t["dark"]
-    lines = ["FITFACTORY"] if not compact else ["FIT", "FACTORY"]
-    fs = 92 if not compact else 50
-    target = w - (36 if not compact else 16)
-    cap = fs * .7
-    base = y + (h * .56 if not compact else h * .5 - 4)
-    top = base - cap
+    if compact:
+        sheet(s, x, y, w, h, rx=12)
+        left, target, top, cap = x + 16, w - 32, y + 24, 70
+    else:
+        sheet(s, x, y, w, h, "WEBGL HERO", "GLSL · FRAGMENT", "TRAVELLING WAVE · FILM GRAIN · WORDMARK MASK")
+        left, target, top, cap = x + 20, w - 40, y + 64, 126
+    base = top + cap
+    fs, ls = 60, 5
+    sx, sy = target / (tw("FITFACTORY", "firaH", fs, ls) - ls), cap / (fs * .7)
     mk = s.uid("fm")
-    words = ""
-    for i, word in enumerate(lines):
-        sx = target / tw(word, "firaH", fs)
-        words += (f'<g transform="translate({n(x + (w - target) / 2)} {n(base + i * (cap + 8))}) scale({sx:.4f} 1)">'
-                  + s.text(0, 0, word, "firaH", fs, "#fff", attrs='data-own-space="1"') + "</g>")
-    s.d(f'<mask id="{mk}" maskUnits="userSpaceOnUse" x="{n(x)}" y="{n(y)}" width="{n(w)}" height="{n(h)}">'
-        f'<rect x="{n(x)}" y="{n(y)}" width="{n(w)}" height="{n(h)}" fill="#000"/>{words}</mask>')
-    base = base + (len(lines) - 1) * (cap + 8)
-    cap = base - top
+    word = (f'<g transform="translate({n(left)} {n(base)}) scale({sx:.4f} {sy:.4f})">'
+            + s.text(0, 0, "FITFACTORY", "firaH", fs, "#fff", ls=ls, attrs='data-own-space="1"') + "</g>")
+    s.d(f'<mask id="{mk}" maskUnits="userSpaceOnUse" x="{n(x)}" y="{n(top - 8)}" width="{n(w)}" height="{n(cap + 16)}">'
+        f'<rect x="{n(x)}" y="{n(top - 8)}" width="{n(w)}" height="{n(cap + 16)}" fill="#000"/>{word}</mask>')
     s.add(f'<g mask="url(#{mk})">')
-    s.add(f'<rect x="{n(x)}" y="{n(base - cap - 6)}" width="{n(w)}" height="{n(cap + 12)}" fill="{t["gold"]}" fill-opacity="{.16 if dark else .22}"/>')
-    cols = [t["hi"], t["gold"], t["gold"]]
-    for i, (yy, ry, dur, col, op) in enumerate(((.78, .55, 9, cols[0], .95), (.5, .42, 13, cols[1], .8), (.92, .3, 7, cols[2], .9))):
+    s.add(f'<rect x="{n(x)}" y="{n(top - 6)}" width="{n(w)}" height="{n(cap + 12)}" fill="{t["gold"]}" fill-opacity="{.22 if dark else .42}"/>')
+    # two crests half a period apart, so one is always crossing the word; a slower, wider swell behind them
+    for i, (yy, ry, dur, lead, bob, col, op) in enumerate(((.78, .55, 9, 0, 5.4, t["hi"] if dark else t["gold"], .95),
+                                                           (.5, .42, 13, 2.7, 7.8, t["gold"], .8),
+                                                           (.92, .3, 9, 4.5, 4.1, t["gold"], .9))):
         gid = s.uid("fr")
         s.d(f'<radialGradient id="{gid}"><stop offset="0" stop-color="{col}" stop-opacity="{op}"/>'
             f'<stop offset=".6" stop-color="{col}" stop-opacity="{op * .35:.2f}"/><stop offset="1" stop-color="{col}" stop-opacity="0"/></radialGradient>')
-        cyb = base - cap + cap * yy
+        cyb = top + cap * yy
         rx = w * (.42 if i != 1 else .6)
         s.add(f'<ellipse cx="{n(x - rx)}" cy="{n(cyb)}" rx="{n(rx)}" ry="{n(cap * ry)}" fill="url(#{gid})">'
-              f'<animate attributeName="cx" values="{n(x - rx)};{n(x + w + rx)}" dur="{dur}s" begin="-{i * 2.7:.1f}s" repeatCount="indefinite"/>'
-              f'<animate attributeName="cy" values="{n(cyb)};{n(cyb - cap * .22)};{n(cyb + cap * .1)};{n(cyb)}" dur="{dur * .6:.1f}s" repeatCount="indefinite" '
+              f'<animate attributeName="cx" values="{n(x - rx)};{n(x + w + rx)}" dur="{dur}s" begin="-{lead}s" repeatCount="indefinite"/>'
+              f'<animate attributeName="cy" values="{n(cyb)};{n(cyb - cap * .22)};{n(cyb + cap * .1)};{n(cyb)}" dur="{bob}s" repeatCount="indefinite" '
               f'calcMode="spline" keyTimes="0;.33;.66;1" keySplines="{EASE};{EASE};{EASE}"/></ellipse>')
     pid = s.uid("px")
     s.d(f'<pattern id="{pid}" width="3" height="3" patternUnits="userSpaceOnUse"><rect width="1" height="1" fill="{t["bg2"]}"/>'
         f'<rect x="1.5" y="1.5" width="1" height="1" fill="{t["bg2"]}" opacity=".6"/></pattern>')
-    s.add(f'<rect x="{n(x)}" y="{n(base - cap - 6)}" width="{n(w)}" height="{n(cap + 12)}" fill="url(#{pid})" opacity=".55"/>')
+    s.add(f'<rect x="{n(x)}" y="{n(top - 6)}" width="{n(w)}" height="{n(cap + 12)}" fill="url(#{pid})" opacity="{.55 if dark else .4}"/>')
     s.add("</g>")
-    if compact:
-        return
-    by = y + h - 62
-    code = [[("vec3 ", "gold"), ("col = wave(uv, uTime) + grain(uv);", "ink2")],
+    # the lines that draw it — the shader in outline, not a quotation
+    code = [[("uniform ", "gold"), ("float uTime;", "ink2")],
+            [("vec3 ", "gold"), ("col = wave(uv, uTime) + grain(uv);", "ink2")],
             [("gl_FragColor", "ink"), (" = vec4(col * mask, 1.0);", "ink2")]]
-    for i, parts in enumerate(code):
-        s.add(s.rich(x + 18, by + 22 + i * 18, parts, "mono", 10.8))
-    s.add(s.label(x + w - 16, y + 24, "GLSL · FRAGMENT", "ink3", 9, 1.5, anchor="end"))
-
-
-def illus_fincotime(s, x, y, w, h, compact=False):
-    """Two bubbles, one message: live translation."""
-    t = s.t
-    if not compact:
-        bw, bh = 138, 68
-        p = [(x + 30, y + 30), (x + w - 30 - bw, y + h - 38 - bh)]
+    if compact:
+        for i, parts in enumerate(code[1:]):
+            s.add(s.rich(left, base + 30 + i * 16, parts, "mono", 9.2))
     else:
-        bw, bh = 86, 44
-        p = [(x + 8, y + 12), (x + w - 8 - bw, y + h - 20 - bh)]
-    r = 12 if not compact else 9
-    for side, (bx, by) in enumerate(p):
-        stroke = t["line3"] if side == 0 else t["gold"]
-        if side == 0:      # tail bottom-left
-            d = (f"M{bx + r} {by}H{bx + bw - r}a{r} {r} 0 0 1 {r} {r}V{by + bh - r}a{r} {r} 0 0 1 {-r} {r}H{bx + 30}l-13 11l1 -11H{bx + r}"
-                 f"a{r} {r} 0 0 1 {-r} {-r}V{by + r}a{r} {r} 0 0 1 {r} {-r}Z")
-        else:              # tail bottom-right
-            d = (f"M{bx + r} {by}H{bx + bw - r}a{r} {r} 0 0 1 {r} {r}V{by + bh - r}a{r} {r} 0 0 1 {-r} {r}H{bx + bw - 18}l-1 11l-13 -11H{bx + r}"
-                 f"a{r} {r} 0 0 1 {-r} {-r}V{by + r}a{r} {r} 0 0 1 {r} {-r}Z")
-        s.add(f'<path d="{d}" fill="{t["bg3"]}" stroke="{stroke}" stroke-linejoin="round"/>')
-        lines = ((.72, .5, .82) if side == 0 else (.8, .62, .44))[:3 if not compact else 2]
-        for i, lw in enumerate(lines):
-            ly = by + (18 if not compact else 13) + i * (14 if not compact else 11)
-            L = (bw - 46) * lw
-            s.add(f'<rect x="{bx + 14}" y="{ly}" width="{n(L)}" height="5" rx="2.5" fill="{t["line2"]}"/>')
-            t0 = .06 + side * .4 + i * .06
-            s.add(f'<rect x="{bx + 14}" y="{ly}" width="0" height="5" rx="2.5" fill="{t["ink2"] if side == 0 else t["gold"]}">'
-                  f'<animate attributeName="width" values="0;0;{n(L)};{n(L)};0" keyTimes="0;{t0:.2f};{t0 + .16:.2f};.93;1" dur="5s" repeatCount="indefinite"/></rect>')
-        tag = "KA" if side == 0 else "EN"
-        s.add(s.label(bx + bw - 13, by + (21 if not compact else 16), tag, "ink3" if side == 0 else "gold", 9.5 if not compact else 8, 1.2,
-                      anchor="end", font="monoM"))
-    (ax, ay), (bx2, by2) = (p[0][0] + bw + 8, p[0][1] + bh * .6), (p[1][0] + bw * .5, p[1][1] - 9)
-    pid = s.uid("tp")
-    s.add(f'<path id="{pid}" d="M{n(ax)} {n(ay)}Q{n(bx2)} {n(ay)} {n(bx2)} {n(by2)}" fill="none" stroke="{t["gold"]}" stroke-dasharray="2 5" stroke-linecap="round"/>')
-    s.add(f'<circle r="3" fill="{t["gold"]}"><animateMotion dur="2.5s" repeatCount="indefinite" keyPoints="0;1;1" keyTimes="0;.7;1" calcMode="linear">'
-          f'<mpath xlink:href="#{pid}"/></animateMotion><animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;.1;.6;.7;1" dur="2.5s" repeatCount="indefinite"/></circle>')
-    if not compact:
-        s.add(s.label(x + w - 16, y + 24, "LIVE TRANSLATION", "ink3", 9, 1.5, anchor="end"))
+        by, bh = base + 26, 84
+        s.add(f'<rect x="{n(left + .5)}" y="{n(by + .5)}" width="{n(target - 1)}" height="{bh - 1}" rx="9" fill="{t["sunk"]}" stroke="{t["line"]}"/>')
+        for i, parts in enumerate(code):
+            s.add(s.text(left + 14, by + 26 + i * 20, str(i + 1), "mono", 10, "ink4" if "ink4" in t else "ink3"))
+            s.add(s.rich(left + 34, by + 26 + i * 20, parts, "mono", 10.8))
+    s.add("</g>")
 
 
-def illus_overtap(s, x, y, w, h, compact=False):
-    """A duel: two thumbs, one rope of score pulled back and forth."""
+# ── FincoTime ───────────────────────────────────────────────────────────
+def fincotime_sheet(s, x, y, w, h, compact=False):
+    """One task feed in two languages: what is written on the left arrives translated on the right."""
     t = s.t
-    cy = y + h / 2 + (0 if compact else -4)
-    lx, rx = (x + w * .2, x + w * .8) if not compact else (x + w * .22, x + w * .78)
-    R = 46 if not compact else 25
-    for side, (cx, col, beg) in enumerate(((lx, t["gold"], 0), (rx, t["ink2"], .35))):
+    T = 6
+    if compact:
+        sheet(s, x, y, w, h, rx=12)
+        cw_, rh, gap, top, rows = 104, 34, 8, y + 38, 3
+        lx, rx_ = x + 14, x + w - 14 - 104
+    else:
+        sheet(s, x, y, w, h, "TASK FEED", "LIVE TRANSLATION", "ONE WORKSPACE · TWO LANGUAGES")
+        cw_, rh, gap, top, rows = 146, 47, 8, y + 76, 3
+        lx, rx_ = x + 16, x + w - 16 - 146
+    cap_y = top - 10
+    s.add(s.label(lx, cap_y, "AS WRITTEN", "ink3", 8.5, 1.4))
+    s.add(s.label(rx_ + cw_, cap_y, "AS READ", "gold", 8.5, 1.4, anchor="end"))
+    lane0, lane1 = lx + cw_, rx_
+    widths = ((.74, .46), (.58, .7), (.66, .38))
+    for r in range(rows):
+        ry = top + r * (rh + gap)
+        cyr = ry + rh / 2
+        t0 = .06 + r * .15                          # when this row's message sets off
+        for side, bx in enumerate((lx, rx_)):
+            s.add(f'<rect x="{n(bx + .5)}" y="{n(ry + .5)}" width="{cw_ - 1}" height="{rh - 1}" rx="9" fill="{t["bg3"]}" stroke="{t["line2"]}"/>')
+            # the task's state: done, under way, to do
+            ccx, ccy = bx + 15, cyr
+            if r == 0:
+                s.add(f'<circle cx="{n(ccx)}" cy="{n(ccy)}" r="5.5" fill="{t["gold"]}" fill-opacity=".18" stroke="{t["gold"]}"/>' + check(ccx - 3, ccy, 6, t["gold"], 1.4))
+            elif r == 1:
+                s.add(f'<circle cx="{n(ccx)}" cy="{n(ccy)}" r="5.5" fill="none" stroke="{t["ink3"]}"/>'
+                      f'<path d="M{n(ccx)} {n(ccy - 5.5)}a5.5 5.5 0 0 1 0 11z" fill="{t["ink3"]}"/>')
+            else:
+                s.add(f'<circle cx="{n(ccx)}" cy="{n(ccy)}" r="5.5" fill="none" stroke="{t["line3"]}"/>')
+            for i, f in enumerate(widths[r]):
+                L = (cw_ - 44) * f
+                by = cyr - 8.5 + i * 11
+                if side == 0:
+                    s.add(f'<rect x="{n(bx + 30)}" y="{n(by)}" width="{n(L)}" height="5" rx="2.5" fill="{t["ink2"] if i == 0 else t["ink3"]}" opacity="{.9 if i == 0 else .7}"/>')
+                else:
+                    a0 = t0 + .13 + i * .05
+                    s.add(f'<rect x="{n(bx + 30)}" y="{n(by)}" width="{n(L)}" height="5" rx="2.5" fill="{t["line2"]}"/>'
+                          f'<rect x="{n(bx + 30)}" y="{n(by)}" width="0" height="5" rx="2.5" fill="{t["gold"]}" opacity="{1 if i == 0 else .75}">'
+                          f'<animate attributeName="width" values="0;0;{n(L)};{n(L)};0" keyTimes="0;{a0:.3f};{a0 + .12:.3f};.94;1" dur="{T}s" repeatCount="indefinite"/></rect>')
+        # the hop across
+        s.add(f'<path d="M{n(lane0 + 4)} {n(cyr)}H{n(lane1 - 4)}" stroke="{t["line3"]}" stroke-dasharray="2 4" stroke-linecap="round"/>'
+              f'<circle cy="{n(cyr)}" r="2.6" fill="{t["gold"]}" opacity="0">'
+              f'<animate attributeName="cx" values="{n(lane0 + 4)};{n(lane0 + 4)};{n(lane1 - 4)};{n(lane1 - 4)}" keyTimes="0;{t0:.3f};{t0 + .13:.3f};1" dur="{T}s" repeatCount="indefinite"/>'
+              f'<animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;{t0:.3f};{t0 + .01:.3f};{t0 + .12:.3f};{t0 + .13:.3f};1" dur="{T}s" repeatCount="indefinite"/></circle>')
+    # the translator in the middle of the lane
+    mx, my = (lane0 + lane1) / 2, top + (rows * (rh + gap) - gap) / 2
+    R = 11 if not compact else 9
+    s.add(f'<circle cx="{n(mx)}" cy="{n(my)}" r="{R}" fill="{t["bg2"]}" stroke="{t["gold"]}"/>'
+          f'<path d="M{n(mx - 4.5)} {n(my - 2.4)}h8.4m-2.6 -2.6l2.6 2.6l-2.6 2.6M{n(mx + 4.5)} {n(my + 2.6)}h-8.4m2.6 -2.6l-2.6 2.6l2.6 2.6" fill="none" '
+          f'stroke="{t["gold"]}" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>')
+    if not compact:                       # and a notification: it lands, then reads in the other language
+        ny = top + rows * (rh + gap) + 26
+        nw = w - 32
+        s.add(s.label(lx, ny - 10, "NOTIFICATION", "ink3", 8.5, 1.4))
+        s.add(f'<rect x="{n(lx + .5)}" y="{n(ny + .5)}" width="{n(nw - 1)}" height="43" rx="10" fill="{t["bg3"]}" stroke="{t["line2"]}">'
+              f'<animate attributeName="stroke" values="{t["line2"]};{t["line2"]};{t["gold"]};{t["gold"]};{t["line2"]}" keyTimes="0;.5;.56;.94;1" '
+              f'dur="{T}s" repeatCount="indefinite"/></rect>'
+              f'<circle cx="{n(lx + 22)}" cy="{n(ny + 22)}" r="12" fill="{t["gold"]}" fill-opacity=".12"/>'
+              f'<g><animateTransform attributeName="transform" type="rotate" values="0 {n(lx + 22)} {n(ny + 14)};0 {n(lx + 22)} {n(ny + 14)};'
+              f'14 {n(lx + 22)} {n(ny + 14)};-12 {n(lx + 22)} {n(ny + 14)};8 {n(lx + 22)} {n(ny + 14)};0 {n(lx + 22)} {n(ny + 14)};0 {n(lx + 22)} {n(ny + 14)}" '
+              f'keyTimes="0;.5;.53;.57;.61;.65;1" dur="{T}s" repeatCount="indefinite"/>' + bell(lx + 16, ny + 16, 12, t["gold"]) + "</g>")
+        for i, f in enumerate((.56, .34)):
+            L = (nw - 110) * f
+            by = ny + 14 + i * 11
+            s.add(f'<rect x="{n(lx + 44)}" y="{n(by)}" width="{n(L)}" height="5" rx="2.5" fill="{t["line2"]}"/>'
+                  f'<rect x="{n(lx + 44)}" y="{n(by)}" width="0" height="5" rx="2.5" fill="{t["ink2"]}" opacity="{1 if i == 0 else .75}">'
+                  f'<animate attributeName="width" values="0;0;{n(L)};{n(L)};0" keyTimes="0;{.52 + i * .03:.2f};{.6 + i * .03:.2f};.94;1" dur="{T}s" repeatCount="indefinite"/>'
+                  f'<animate attributeName="fill" values="{t["ink2"]};{t["ink2"]};{t["gold"]};{t["gold"]}" keyTimes="0;.7;.76;1" dur="{T}s" repeatCount="indefinite"/></rect>')
+        bx_ = x + w - 36
+        s.add(f'<g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;.5;.54;.94;1" dur="{T}s" repeatCount="indefinite"/>'
+              f'<circle cx="{n(bx_)}" cy="{n(ny + 22)}" r="9" fill="{t["gold"]}"/>'
+              + s.text(bx_, ny + 25.6, "1", "monoB", 10, t["bg"] if t["dark"] else t["bg3"], anchor="middle") + "</g>")
+    s.add("</g>")
+
+
+# ── overtap ─────────────────────────────────────────────────────────────
+def _taps(total, seed, play):
+    """Tap times of one round: `total` taps over `play` seconds, a little uneven, as thumbs are."""
+    rnd = random.Random(seed)
+    gaps = [rnd.uniform(.6, 1.4) for _ in range(total)]
+    k = play * .985 / sum(gaps)
+    out, tt = [], 0.0
+    for g in gaps:
+        tt += g * k
+        out.append(tt)
+    return out
+
+
+def _odometer(s, cx_, base, fs, taps, T, color):
+    """A two-digit tap counter that rolls up to len(taps) and holds, as one clipped stack per digit."""
+    cw = fs * .62
+    cols = []
+    for place in (10, 1):
+        idx = 0 if place == 10 else 1
+        xx = cx_ - cw + idx * cw
+        states_, times = [0], [0.0]
+        for i, tt in enumerate(taps, 1):
+            d = (i // place) % 10
+            if d != states_[-1]:
+                states_.append(d)
+                times.append(tt / T)
+        vals = ";".join(f"0 {n(-d * fs)}" for d in states_)
+        kts = ";".join(f"{k:.4f}" for k in times)
+        cid = clip_rect(s, xx, base - fs * .8, cw, fs)
+        digits = "".join(s.text(xx + cw / 2, base + d * fs, str(d), "monoB", fs, color, anchor="middle", attrs='data-own-space="1"') for d in range(10))
+        cols.append(f'<g clip-path="url(#{cid})"><g><animateTransform attributeName="transform" type="translate" values="{vals}" keyTimes="{kts}" '
+                    f'calcMode="discrete" dur="{T}s" repeatCount="indefinite"/>{digits}</g></g>')
+    return "".join(cols)
+
+
+def overtap_sheet(s, x, y, w, h, compact=False):
+    """A ranked duel, round after round: ten seconds, two thumbs, the higher count takes the points."""
+    t = s.t
+    T, PLAY = 12, 10
+    if compact:
+        sheet(s, x, y, w, h, rx=12)
+        lx, rx_, cy, R, dot = x + 60, x + w - 60, y + 86, 27, 5.5
+        tfs, tyy, cfs, cyy = 26, y + 44, 17, y + 146
+    else:
+        sheet(s, x, y, w, h, "ONLINE DUEL", "RANKED 1v1", "10-SECOND ROUNDS · HIGHEST TAP COUNT WINS")
+        lx, rx_, cy, R, dot = x + 84, x + w - 84, y + 170, 42, 7.5
+        tfs, tyy, cfs, cyy = 40, y + 96, 24, y + 244
+    mid = x + w / 2
+    # the clock: 10 … 0, then it rests while the result shows
+    cid = clip_rect(s, mid - tfs, tyy - tfs * .8, tfs * 2, tfs * 1.0)
+    vals = ";".join(f"0 {n(-i * tfs)}" for i in range(11))
+    kts = ";".join(f"{i / T:.4f}" for i in range(11))
+    digits = "".join(s.text(mid, tyy + i * tfs, str(10 - i), "serif", tfs, "ink", anchor="middle", attrs='data-own-space="1"') for i in range(11))
+    s.add(f'<g clip-path="url(#{cid})"><g><animateTransform attributeName="transform" type="translate" values="{vals}" keyTimes="{kts}" '
+          f'calcMode="discrete" dur="{T}s" repeatCount="indefinite"/>{digits}</g></g>')
+    s.add(s.label(mid, tyy + (13 if not compact else 10), "SEC", "ink3", 8.5 if not compact else 7.5, 1.6, anchor="middle"))
+    # two thumbs
+    players = ((lx, t["gold"], 0, "P1 · YOU" if not compact else "P1", 68, 11), (rx_, t["ink2"], .35, "P2", 61, 23))
+    for cx_, col, beg, name, total, seed in players:
         for i in range(3):
-            s.add(f'<circle cx="{n(cx)}" cy="{n(cy)}" r="6" fill="none" stroke="{col}">'
+            s.add(f'<circle cx="{n(cx_)}" cy="{n(cy)}" r="6" fill="none" stroke="{col}">'
                   f'<animate attributeName="r" values="6;{R}" dur="1.8s" begin="{beg + i * .6:.2f}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines=".2 .6 .4 1"/>'
                   f'<animate attributeName="opacity" values=".9;0" dur="1.8s" begin="{beg + i * .6:.2f}s" repeatCount="indefinite"/></circle>')
-        s.add(f'<circle cx="{n(cx)}" cy="{n(cy)}" r="{7 if not compact else 5}" fill="{col}">'
-              f'<animate attributeName="r" values="{7 if not compact else 5};{5 if not compact else 3.5};{7 if not compact else 5}" dur=".6s" begin="{beg}s" repeatCount="indefinite"/></circle>')
-    # the rope
-    x0, x1 = lx + (26 if not compact else 12), rx - (26 if not compact else 12)
-    mid = (x0 + x1) / 2
-    sw_ = (x1 - x0) * .22
-    s.add(f'<path d="M{n(x0)} {n(cy)}H{n(x1)}" stroke="{t["line2"]}" stroke-width="2" stroke-linecap="round"/>')
-    s.add(f'<path d="M{n(mid)} {n(cy - 9)}v18" stroke="{t["line3"]}" stroke-dasharray="2 3"/>')
-    s.add(f'<g><animateTransform attributeName="transform" type="translate" values="0 0;{n(-sw_)} 0;{n(sw_ * .6)} 0;{n(-sw_ * .3)} 0;{n(sw_)} 0;0 0" '
-          f'keyTimes="0;.2;.42;.6;.82;1" calcMode="spline" keySplines="{EASE};{EASE};{EASE};{EASE};{EASE}" dur="6s" repeatCount="indefinite"/>'
+        s.add(f'<circle cx="{n(cx_)}" cy="{n(cy)}" r="{dot}" fill="{col}">'
+              f'<animate attributeName="r" values="{dot};{n2(dot * .7)};{dot}" dur=".6s" begin="{beg}s" repeatCount="indefinite"/></circle>')
+        s.add(s.label(cx_, cy - R - (10 if not compact else 7), name, "gold" if col == t["gold"] else "ink3", 9 if not compact else 8, 1.4, anchor="middle", font="monoM"))
+        s.add(_odometer(s, cx_, cyy, cfs, _taps(total, seed, PLAY), T, t["ink"]))
+        if not compact:
+            s.add(s.label(cx_, cyy + 15, "TAPS", "ink3", 8, 1.5, anchor="middle"))
+    # the rope between them: the marker drifts with the lead and ends on the winner's side
+    x0, x1 = lx + (R * .62), rx_ - (R * .62)
+    sw_ = (x1 - x0) * .2
+    s.add(f'<path d="M{n(x0)} {n(cy)}H{n(x1)}" stroke="{t["line2"]}" stroke-width="2" stroke-linecap="round"/>'
+          f'<path d="M{n(mid)} {n(cy - 9)}v18" stroke="{t["line3"]}" stroke-dasharray="2 3"/>')
+    s.add(f'<g><animateTransform attributeName="transform" type="translate" '
+          f'values="0 0;{n(sw_ * .4)} 0;{n(-sw_ * .5)} 0;{n(sw_ * .2)} 0;{n(-sw_)} 0;{n(-sw_)} 0;0 0" '
+          f'keyTimes="0;.17;.4;.6;.83;.97;1" calcMode="spline" keySplines="{EASE};{EASE};{EASE};{EASE};{HOLD};{SNAP}" dur="{T}s" repeatCount="indefinite"/>'
           f'<rect x="{n(mid - 5)}" y="{n(cy - 5)}" width="10" height="10" rx="2" fill="{t["gold"]}" transform="rotate(45 {n(mid)} {n(cy)})"/></g>')
+    # the result: what the ladder gives and takes
+    res = [(PLAY / T, 1)]
     if compact:
-        s.add(s.label(x + w / 2, y + h - 14, "TAP · DUEL", "ink3", 8.5, 1.4, anchor="middle"))
-        s.add(s.label(lx, y + 25, "P1", "gold", 8.5, 1.3, anchor="middle", font="monoM"))
-        s.add(s.label(rx, y + 25, "P2", "ink3", 8.5, 1.3, anchor="middle", font="monoM"))
+        s.add(f'<g opacity="0">{show(res, T)}' + s.text(lx, cyy + 14, "+25", "monoB", 9.5, "gold", anchor="middle")
+              + s.text(rx_, cyy + 14, "−15", "monoB", 9.5, "ink3", anchor="middle") + "</g>")
     else:
-        s.add(s.label(x + w / 2, y + h - 15, "TAP · DUEL · SPLIT THE BILL", "ink3", 9, 1.5, anchor="middle"))
-        s.add(s.label(lx, y + 26, "P1", "gold", 9.5, 1.5, anchor="middle", font="monoM"))
-        s.add(s.label(rx, y + 26, "P2", "ink3", 9.5, 1.5, anchor="middle", font="monoM"))
+        g = [f'<g opacity="0">{show(res, T)}']
+        for cx_, lab, win in ((lx, "+25 RANK", True), (rx_, "−15 RANK", False)):
+            pw = tw(lab, "monoB", 9, 1.2) - 1.2 + 18
+            g.append(f'<rect x="{n(cx_ - pw / 2 + .5)}" y="{n(cyy + 26.5)}" width="{n(pw - 1)}" height="19" rx="9.5" '
+                     f'fill="{t["gold"] if win else "none"}" stroke="{t["gold"] if win else t["line3"]}"/>'
+                     + s.text(cx_, cyy + 39.4, lab, "monoB", 9, (t["bg"] if t["dark"] else t["bg3"]) if win else "ink3", anchor="middle", ls=1.2))
+        g.append("</g>")
+        s.add("".join(g))
+        # the five modes; this one is the ranked duel
+        modes = ["DUEL", "PARTY", "BILL SPLIT", "RANKED", "ROYALE"]
+        ws = [tw(m, "mono", 8.6, 1.1) - 1.1 + 16 for m in modes]
+        mx_ = mid - (sum(ws) + 5 * (len(ws) - 1)) / 2
+        my_ = y + h - 50
+        for m, mw in zip(modes, ws):
+            on = m == "RANKED"
+            s.add(f'<rect x="{n(mx_ + .5)}" y="{n(my_ - 9.5)}" width="{n(mw - 1)}" height="19" rx="9.5" fill="{t["gold"] if on else "none"}" '
+                  f'fill-opacity="{.14 if on else 1}" stroke="{t["gold"] if on else t["line2"]}"/>'
+                  + s.text(mx_ + 8, my_ + 3.1, m, "mono", 8.6, "gold" if on else "ink3", ls=1.1))
+            mx_ += mw + 5
+    s.add("</g>")

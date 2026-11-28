@@ -20,7 +20,7 @@ column, a tag that fell off a row, a glyph a font lacks. A clean build prints no
 | --- | --- |
 | `build.py` | The plates and, at the bottom, **DATA**: every sentence, project, link and number |
 | `kit.py` | Themes, fonts, the fluid SVG document, shared glyphs |
-| `scenes.py` | The pictures: the seascape, one vignette per project |
+| `scenes.py` | The pictures: the seascape, and one panel per project (a full-size and a phone-size drawing) |
 | `fetch_signal.py` | Reads a year of contribution counts into `data/signal.json` |
 | `requirements.txt` | The two build dependencies, pinned (the workflow installs from it) |
 | `preview.py` | A local page that shows the README the way GitHub lays it out |
@@ -37,7 +37,6 @@ layout at ~308px — and anything in between scales the wide artboard down.
 | Placed at | Wide artboard | Narrow artboard | Switches below |
 | --- | --- | --- | --- |
 | `width="100%"` | 846 | 320 | 601px |
-| `width="49%"` (cards) | 414 | 156 | 303px |
 | `width="32%"` (buttons) | 270 | 100 | 203px |
 
 Each plate is written twice in `build.py`, under `# ── wide` and `# ── narrow`. Both
@@ -60,10 +59,11 @@ artboards share the plate's height, so the narrow layout decides how tall a plat
 ## Changing things
 
 - **Copy, numbers, links** — the DATA section at the bottom of `build.py`.
-- **A new project card** — add an entry to `CARDS` with an `illus` function from `scenes.py`,
-  then put its key in a `pair(…)` row in `readme()`. Cards come in twos.
-- **A new full-width project** — copy `KVALI` or `ZOYTOY`; it needs a `visual` (the vignette)
-  and a `detail` (what sits under the tagline).
+- **A new project** — every project is the same full-width plate. Copy one of the project
+  blocks (`FIXMOB` is a plain one), give it a `visual` — a panel function in `scenes.py` that
+  draws for `compact=False` (372×368) and `compact=True` (280×172); `sheet()` there gives it the
+  shared frame — and a `detail` (`facts([...])`: three or four lines under the tagline). Then add
+  it to `FEATURES`, which sets the order on the page and flips the picture side with `flip=True`.
 - **Colours** — `THEMES` in `kit.py`, and only there. Scenes draw with those tokens (gold, ink,
   hairlines and tints of them); a project's own brand colours stay off the page on purpose.
 

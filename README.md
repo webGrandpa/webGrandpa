@@ -29,19 +29,28 @@
   <a href="https://zoytoy.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-zoytoy-dark.svg"><img src="assets/card-zoytoy-light.svg" width="100%" alt="Zoy Toy — Online shop for a toy store in Batumi — pre-loved toys from the USA and Europe, rentals, and mini-games that win real discounts. Storefront and admin in one Next.js app with Payload CMS; four mini-games, each round replayed on the server; orders arrive in Telegram with one-tap status buttons; Georgian, Russian and English."></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://www.artisser.io/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-artisser-dark.svg"><img src="assets/card-artisser-light.svg" width="49%" alt="Artisser — Engineering-studio website built around a starling murmuration — interactive flock, engraved plates."></picture></a>
-  <a href="https://www.fixmob.ge/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-fixmob-dark.svg"><img src="assets/card-fixmob-light.svg" width="49%" alt="FixMob — Phone repair studio in Batumi — trilingual site with a scroll-driven phone-anatomy story."></picture></a>
+<p>
+  <a href="https://www.artisser.io/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-artisser-dark.svg"><img src="assets/card-artisser-light.svg" width="100%" alt="Artisser — Engineering-studio website built around a starling murmuration — interactive flock, engraved plates. The flock is simulated from scratch: every bird steers by its seven nearest neighbours. The engraved plates are printed on a single WebGL2 canvas. No animation library; light and dark themes."></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://dental-clinic-densi.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-densi-dark.svg"><img src="assets/card-densi-light.svg" width="49%" alt="DENSI — Dental clinic, end to end — cinematic 300-frame scroll hero, patient CRM and appointment booking."></picture></a>
-  <a href="https://fitfactory-webgrandpas-projects.vercel.app/ka"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-fitfactory-dark.svg"><img src="assets/card-fitfactory-light.svg" width="49%" alt="Fit Factory — Management platform for a sports complex, fronted by a custom WebGL shader hero."></picture></a>
+<p>
+  <a href="https://www.fixmob.ge/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-fixmob-dark.svg"><img src="assets/card-fixmob-light.svg" width="100%" alt="FixMob — Phone repair studio in Batumi — trilingual site with a scroll-driven phone-anatomy story. A 3D phone built in code comes apart layer by layer as you scroll, then snaps back repaired. Three.js, GSAP ScrollTrigger and Lenis, no framework; Georgian, English and Russian."></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://fincotime.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-fincotime-dark.svg"><img src="assets/card-fincotime-light.svg" width="49%" alt="FincoTime — Bilingual workforce management — tasks and notifications with live translation."></picture></a>
-  <a href="https://play.google.com/store/apps/details?id=com.giorgikhiladze.overtapme&hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-overtap-dark.svg"><img src="assets/card-overtap-light.svg" width="49%" alt="overtap — Mobile game — multiplayer, duel and competitive bill-splitting modes."></picture></a>
+<p>
+  <a href="https://dental-clinic-densi.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-densi-dark.svg"><img src="assets/card-densi-light.svg" width="100%" alt="DENSI — Dental clinic, end to end — cinematic 300-frame scroll hero, patient CRM and appointment booking. The hero scrubs three hundred frames of a turning molar as the page scrolls, on Lenis and GSAP ScrollTrigger. Appointment booking is built into the site, with a patient CRM for the clinic behind it."></picture></a>
+</p>
+
+<p>
+  <a href="https://fitfactory-webgrandpas-projects.vercel.app/ka"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-fitfactory-dark.svg"><img src="assets/card-fitfactory-light.svg" width="100%" alt="Fit Factory — Management platform for a sports complex: public site, member portal and staff workspaces, fronted by a custom WebGL shader hero. One web app holds the public site, the member portal and the admin, staff and reception workspaces; an Expo app serves members and trainers on phones and reception on tablets. Built against a typed contract, in Georgian and English."></picture></a>
+</p>
+
+<p>
+  <a href="https://fincotime.vercel.app/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-fincotime-dark.svg"><img src="assets/card-fincotime-light.svg" width="100%" alt="FincoTime — Bilingual workforce management — tasks and notifications with live translation. A task is written in one language and read in the other; notifications arrive already translated."></picture></a>
+</p>
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.giorgikhiladze.overtapme&amp;hl=en"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/card-overtap-dark.svg"><img src="assets/card-overtap-light.svg" width="100%" alt="overtap — Multiplayer tap game — duels, party rounds and a bill-split mode where the losers pay. Ten-second rounds, the highest tap count wins. Five modes: duel, party, bill split, ranked 1v1 and a five-player battle royale, with a ranked ladder and a global top 100. English and Georgian."></picture></a>
 </p>
 
 <p>

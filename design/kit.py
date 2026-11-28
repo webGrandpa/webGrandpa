@@ -59,7 +59,6 @@ OUT = ".16 1 .3 1"
 HOLD = "0 0 1 1"
 
 WIDE, NARROW = 846, 320          # full-width plates: GitHub's profile column, and a phone
-HALF_W, HALF_N = 414, 156        # the same two, for a picture placed at 49%
 THIRD_W, THIRD_N = 270, 100      # … and at 32%
 
 
@@ -342,9 +341,12 @@ class Art:
 
     def para(self, x, y, text, font="sans", size=15, fill="ink2", width=300, lh=None, maxlines=None,
              anchor=None, bal=False):
-        """Wrapped paragraph. Returns the y of the line after the last one."""
+        """Wrapped paragraph. Returns the y of the line after the last one.
+        bal=True evens the lines out; bal="auto" does so only when the last line would be an orphan."""
         lh = lh or round(size * 1.5)
-        lines = (balance if bal else wrap)(text, font, size, width)
+        lines = (balance if bal is True else wrap)(text, font, size, width)
+        if bal == "auto" and len(lines) > 1 and tw(lines[-1], font, size) < .3 * width:
+            lines = balance(text, font, size, width)
         if maxlines and len(lines) > maxlines:
             print(f"  ! {self.name}: paragraph needs {len(lines)} lines, {maxlines} allowed — {text[:40]!r}")
             lines = lines[:maxlines]

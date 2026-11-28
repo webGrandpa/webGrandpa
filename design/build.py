@@ -22,7 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from kit import (EASE, HALF_N, HALF_W, HOLD, NARROW, SNAP, THEMES, THIRD_N, THIRD_W, WIDE, Doc, arrow_e, arrow_ne, check,
+from kit import (EASE, HOLD, NARROW, SNAP, THEMES, THIRD_N, THIRD_W, WIDE, Doc, arrow_e, arrow_ne, check,
                  clip_rect, corner_marks, led, mix, n, pills, rule_sweep, tile, tw, wrap)
 import scenes
 
@@ -253,6 +253,7 @@ def feature(theme, key, d):
               glow=d.get("glow"))
     t = doc.t
     flip = d.get("flip", False)
+    tagline = d["tagline"].replace(" — ", "\u00a0— ")       # a dash closes a line, it never opens one
 
     # ── wide
     s = doc.d
@@ -270,23 +271,36 @@ def feature(theme, key, d):
     if d.get("aka"):
         s.add(s.rich(TX + tw(d["title"], "serif", 64, -.8) + 12, 121, d["aka"], "serifI", 17))
     s.add(s.label(TX, 146, d["role"], "ink3", 10, 1.6))
-    y = s.para(TX, 177, d["tagline"], "sans", 15, "ink2", TW_ - 4, 23, maxlines=4)
+    y = s.para(TX, 177, tagline, "sans", 15, "ink2", TW_ - 4, 23, maxlines=4, bal="auto")
     d["detail"](s, TX, max(y + 2, 262), TW_)
     pills(s, TX, 397, d["tags"], TX + TW_ + 6)
 
     # ── narrow
     s = doc.m
     d["visual"](s, 20, 20, 280, 172, True)
-    s.add(s.rich(20, 217, [(d["no"], "gold"), (f'  —  {d["role_short"]}', "ink3")], "monoM", 9.5, ls=1.4))
+    head = [(d.get("no_m", d["no"]), "gold"), (f'  —  {d["role_short"]}', "ink3")]
+    if tw("".join(part for part, _ in head), "monoM", 9.5, 1.4) > 262:
+        print(f"  ! card-{key}: the phone header line runs into its arrow")
+    s.add(s.rich(20, 217, head, "monoM", 9.5, ls=1.4))
     s.add(arrow_ne(291, 208.5, 8.5, t["gold"], 1.4))
     s.add(s.text(18, 258, d["title"], "serif", 42, "ink", ls=-.5))
     if d.get("aka"):
         s.add(s.rich(18 + tw(d["title"], "serif", 42, -.5) + 9, 258, d["aka"], "serifI", 14))
-    y = s.para(20, 283, d["tagline"], "sans", 13.5, "ink2", 282, 20, maxlines=5)
+    y = s.para(20, 283, tagline, "sans", 13.5, "ink2", 282, 20, maxlines=5, bal="auto")
     lm = d.get("line_m", [])
+    floor = 380
     if lm and y <= 384 - 12.5 * (len(lm) - 1):
         for i, L in enumerate(lm):
             s.add(s.label(20, 388 - 12.5 * (len(lm) - 1 - i), L, "gold", 8.8, .9))
+        floor = 388 - 12.5 * (len(lm) - 1) - 19
+    for i, row in enumerate(d.get("facts_m", [])):         # a short tagline leaves room: a fact or two fills it
+        yy = y + 12 + i * 19
+        if yy > floor:
+            break
+        if tw(row, "sans", 12.2) > 300 - 38:
+            print(f"  ! card-{key}: phone fact too long — {row!r}")
+        s.add(check(21, yy - 4.5, 8, t["gold"], 1.5))
+        s.add(s.text(38, yy, row, "sans", 12.2, "ink2"))
     pills(s, 20, 411, d["tags_m"], 304, size=9.5, ls=1, padx=8, h=21)
     return doc
 
@@ -357,10 +371,13 @@ def visual_kvali(s, x, y, w, h, compact):
 
 
 def facts(rows):
+    """A short list of checked facts under the tagline (four rows, or three set a little wider apart)."""
+    step = 25 if len(rows) > 3 else 31
+
     def draw(s, x, y, w):
         t = s.t
         for i, row in enumerate(rows):
-            yy = y + 6 + i * 25
+            yy = y + 6 + i * step
             s.add(check(x + 1, yy - 1, 9, t["gold"], 1.6))
             s.add(s.text(x + 20, yy + 3.5, row, "sans", 13, "ink2"))
             if tw(row, "sans", 13) > w - 20:
@@ -371,45 +388,6 @@ def facts(rows):
 def visual_zoy(s, x, y, w, h, compact):
     scenes.zoy_playroom(s, x, y, w, h, compact)
 
-
-
-# ─────────────────────────────── cards ─────────────────────────────────
-def card(theme, key, d):
-    """A half-width project card: picture on top, words below. Narrow layout for phones."""
-    H = 372
-    doc = Doc(f"card-{key}", H, theme, f'{d["title"]} — {d["tagline"]}',
-              f'{d["title"]}: {d["tagline"]} Built with {", ".join(d["tags"])}.', wide=HALF_W, narrow=HALF_N, rx=18)
-    t = doc.t
-
-    # ── wide
-    s = doc.d
-    VX, VY, VW, VH = 14, 14, HALF_W - 28, 196
-    vc = clip_rect(s, VX, VY, VW, VH, 12)
-    s.add(tile(s, VX, VY, VW, VH, 12))
-    s.add(f'<g clip-path="url(#{vc})">')
-    d["illus"](s, VX, VY, VW, VH, False)
-    s.add("</g>")
-    s.add(s.label(27, 236, d["label"], "ink3", 9.5, 1.6))
-    s.add(s.text(HALF_W - 43, 236, d["domain"], "mono", 10.5, "gold", anchor="end", ls=.5))
-    s.add(arrow_ne(HALF_W - 36.5, 227, 9, t["gold"], 1.4))
-    s.add(s.text(25, 275, d["title"], "serif", 38, "ink", ls=-.4))
-    s.para(27, 299, d["tagline"], "sans", 13.5, "ink2", HALF_W - 54, 20, maxlines=2)
-    pills(s, 27, 347, d["tags"], HALF_W - 22, size=9.5, ls=1.1, padx=9, h=21)
-
-    # ── narrow
-    s = doc.m
-    VX, VY, VW, VH = 8, 8, HALF_N - 16, 184
-    vc = clip_rect(s, VX, VY, VW, VH, 10)
-    s.add(tile(s, VX, VY, VW, VH, 10))
-    s.add(f'<g clip-path="url(#{vc})">')
-    d["illus"](s, VX, VY, VW, VH, True)
-    s.add("</g>")
-    size = 27 if tw(d["title"], "serif", 27, -.3) < HALF_N - 26 else 23
-    s.add(s.text(12, 227, d["title"], "serif", size, "ink", ls=-.3))
-    s.para(13, 248, d.get("tagline_m", d["tagline"]), "sans", 12.2, "ink2", HALF_N - 24, 17.5, maxlines=5)
-    s.add(s.text(13, 355, d["domain"], "mono", 9.5, "gold", ls=.3))
-    s.add(arrow_ne(HALF_N - 21, 346.5, 8, t["gold"], 1.3))
-    return doc
 
 
 # ─────────────────────────────── bench ─────────────────────────────────
@@ -883,34 +861,99 @@ ZOYTOY = dict(
                   "Georgian, Russian and English from day one"]))
 
 
-CARDS = {
-    "artisser": dict(label="04 / DESIGN + FRONTEND", title="Artisser", domain="artisser.io", url="https://www.artisser.io/",
-                     tagline="Engineering-studio website built around a starling murmuration — "
-                             "interactive flock, engraved plates.",
-                     tagline_m="Engineering-studio site built around a starling murmuration — interactive flock, engraved plates.",
-                     tags=["UI/UX DESIGN", "FRONTEND", "MOTION"], illus=scenes.illus_artisser),
-    "fixmob": dict(label="05 / DESIGN + FRONTEND", title="FixMob", domain="fixmob.ge", url="https://www.fixmob.ge/",
-                   tagline="Phone repair studio in Batumi — trilingual site with a scroll-driven "
-                           "phone-anatomy story.",
-                   tags=["UI/UX DESIGN", "FRONTEND", "KA · EN · RU"], illus=scenes.illus_fixmob),
-    "densi": dict(label="06 / SITE + MANAGEMENT SYSTEM", title="DENSI", domain="view live",
-                  url="https://dental-clinic-densi.vercel.app/",
-                  tagline="Dental clinic, end to end — cinematic 300-frame scroll hero, "
-                          "patient CRM and appointment booking.",
-                  tags=["REACT", "GSAP", "NEXT.JS", "SUPABASE"], illus=scenes.illus_densi),
-    "fitfactory": dict(label="07 / PLATFORM + WEBGL", title="Fit Factory", domain="view live",
-                       url="https://fitfactory-webgrandpas-projects.vercel.app/ka",
-                       tagline="Management platform for a sports complex, fronted by a custom "
-                               "WebGL shader hero.",
-                       tags=["REACT", "WEBGL", "GLSL"], illus=scenes.illus_fitfactory),
-    "fincotime": dict(label="08 / WORKFORCE", title="FincoTime", domain="view live", url="https://fincotime.vercel.app/",
-                      tagline="Bilingual workforce management — tasks and notifications with live translation.",
-                      tags=["NEXT.JS", "SUPABASE", "TRANSLATE API"], illus=scenes.illus_fincotime),
-    "overtap": dict(label="09 / ON GOOGLE PLAY", title="overtap", domain="google play",
-                    url="https://play.google.com/store/apps/details?id=com.giorgikhiladze.overtapme&hl=en",
-                    tagline="Mobile game — multiplayer, duel and competitive bill-splitting modes.",
-                    tags=["REACT NATIVE", "FIREBASE"], illus=scenes.illus_overtap),
-}
+ARTISSER = dict(
+    no="04 / STUDIO WEBSITE", no_m="04 / STUDIO SITE", role="DESIGN · FRONTEND", role_short="DESIGN + BUILD",
+    title="Artisser", domain="artisser.io", url="https://www.artisser.io/",
+    tagline="Engineering-studio website built around a starling murmuration — interactive flock, engraved plates.",
+    extra="The flock is simulated from scratch: every bird steers by its seven nearest neighbours. The engraved plates "
+          "are printed on a single WebGL2 canvas. No animation library; light and dark themes.",
+    tags=["NEXT.JS", "TYPESCRIPT", "WEBGL2", "TAILWIND"], tags_m=["NEXT.JS", "WEBGL2", "TAILWIND"],
+    line_m=["FLOCK SIM · ENGRAVED PLATES · NO LIBRARIES"],
+    visual=scenes.artisser_plate, flip=True, glow=(.2, .5, .62, .75),
+    facts_m=["Each bird follows its 7 nearest neighbours", "Engraved plates on one WebGL2 canvas"],
+    detail=facts(["Flock simulated from scratch — each bird follows 7",
+                  "Engraved plates printed on one WebGL2 canvas",
+                  "No animation library: Next.js, React, TypeScript",
+                  "Light and dark · careers and contact forms"]))
+
+FIXMOB = dict(
+    no="05 / SERVICE WEBSITE", no_m="05 / SERVICE SITE", role="DESIGN · FRONTEND", role_short="DESIGN + BUILD",
+    title="FixMob", domain="fixmob.ge", url="https://www.fixmob.ge/",
+    tagline="Phone repair studio in Batumi — trilingual site with a scroll-driven phone-anatomy story.",
+    extra="A 3D phone built in code comes apart layer by layer as you scroll, then snaps back repaired. "
+          "Three.js, GSAP ScrollTrigger and Lenis, no framework; Georgian, English and Russian.",
+    tags=["THREE.JS", "GSAP", "LENIS", "KA · EN · RU"], tags_m=["THREE.JS", "GSAP", "KA · EN · RU"],
+    line_m=["3D PHONE · SCROLL-DRIVEN · NO FRAMEWORK"],
+    visual=scenes.fixmob_sheet, glow=(.8, .5, .62, .75),
+    facts_m=["Design to launch, for a shop since 2009", "Georgian, English and Russian"],
+    detail=facts(["A 3D phone built in code — scroll takes it apart",
+                  "Three.js, GSAP ScrollTrigger, Lenis — no framework",
+                  "Georgian, English and Russian",
+                  "Design to launch, for a shop repairing since 2009"]))
+
+DENSI = dict(
+    no="06 / DENTAL CLINIC", role="SITE + MANAGEMENT SYSTEM", role_short="SITE + SYSTEM",
+    title="DENSI", domain="view live", url="https://dental-clinic-densi.vercel.app/",
+    tagline="Dental clinic, end to end — cinematic 300-frame scroll hero, patient CRM and appointment booking.",
+    extra="The hero scrubs three hundred frames of a turning molar as the page scrolls, on Lenis and GSAP ScrollTrigger. "
+          "Appointment booking is built into the site, with a patient CRM for the clinic behind it.",
+    tags=["REACT", "GSAP", "NEXT.JS", "SUPABASE"], tags_m=["REACT", "GSAP", "SUPABASE"],
+    line_m=["300 FRAMES · BOOKING · PATIENT CRM"],
+    visual=scenes.densi_sheet, flip=True, glow=(.2, .5, .62, .75),
+    facts_m=["Lenis for the scroll, GSAP for the timing", "A patient CRM for the clinic behind it"],
+    detail=facts(["Hero scrubs 300 frames of a turning molar on scroll",
+                  "Lenis for the scroll, GSAP ScrollTrigger for the timing",
+                  "Appointment booking built into the site",
+                  "A patient CRM for the clinic behind it"]))
+
+FITFACTORY = dict(
+    no="07 / GYM PLATFORM", role="FRONTEND · WEB + MOBILE", role_short="WEB + MOBILE",
+    title="Fit Factory", domain="view live", url="https://fitfactory-webgrandpas-projects.vercel.app/ka",
+    tagline="Management platform for a sports complex: public site, member portal and staff workspaces, "
+            "fronted by a custom WebGL shader hero.",
+    extra="One web app holds the public site, the member portal and the admin, staff and reception workspaces; an Expo app "
+          "serves members and trainers on phones and reception on tablets. Built against a typed contract, in Georgian and English.",
+    tags=["NEXT.JS", "EXPO", "WEBGL · GLSL", "TURBOREPO"], tags_m=["NEXT.JS", "EXPO", "GLSL"],
+    line_m=["WEB + MOBILE · KA / EN · TYPED CONTRACT"],
+    visual=scenes.fitfactory_sheet, glow=(.8, .45, .62, .75),
+    facts_m=["Expo app for members, trainers, front desk", "Built against a typed contract"],
+    detail=facts(["One web app: site, member portal, admin, reception",
+                  "Expo app for members, trainers and the front desk",
+                  "Typed contract: Zod to OpenAPI, with a full mock API",
+                  "Georgian and English · Vitest and Playwright"]))
+
+FINCOTIME = dict(
+    no="08 / WORKFORCE", role="WEB APP · BILINGUAL", role_short="BILINGUAL WEB APP",
+    title="FincoTime", domain="view live", url="https://fincotime.vercel.app/",
+    tagline="Bilingual workforce management — tasks and notifications with live translation.",
+    extra="A task is written in one language and read in the other; notifications arrive already translated.",
+    tags=["NEXT.JS", "SUPABASE", "GOOGLE TRANSLATE API"], tags_m=["NEXT.JS", "SUPABASE", "TRANSLATE API"],
+    line_m=["TASKS · NOTIFICATIONS · LIVE TRANSLATION"],
+    visual=scenes.fincotime_sheet, flip=True, glow=(.2, .5, .62, .75),
+    facts_m=["Written in one language, read in the other", "Next.js on Supabase, Google Translate API"],
+    detail=facts(["Tasks written in one language, read in the other",
+                  "Notifications arrive already translated",
+                  "Next.js on Supabase, Google Translate API between"]))
+
+OVERTAP = dict(
+    no="09 / MOBILE GAME", role="ANDROID · ON GOOGLE PLAY", role_short="ON GOOGLE PLAY",
+    title="overtap", domain="google play",
+    url="https://play.google.com/store/apps/details?id=com.giorgikhiladze.overtapme&hl=en",
+    tagline="Multiplayer tap game — duels, party rounds and a bill-split mode where the losers pay.",
+    extra="Ten-second rounds, the highest tap count wins. Five modes: duel, party, bill split, ranked 1v1 and a five-player "
+          "battle royale, with a ranked ladder and a global top 100. English and Georgian.",
+    tags=["REACT NATIVE", "EXPO", "FIREBASE"], tags_m=["REACT NATIVE", "EXPO", "FIREBASE"],
+    line_m=["5 MODES · RANKED LADDER · 10-SECOND ROUNDS"],
+    visual=scenes.overtap_sheet, glow=(.8, .5, .62, .75),
+    facts_m=["The highest tap count wins the round", "4-letter room codes · English and Georgian"],
+    detail=facts(["10-second rounds — the highest tap count wins",
+                  "5 modes: duel, party, bill split, ranked, royale",
+                  "Ranked ladder with a global top 100",
+                  "Rooms by 4-letter code · English and Georgian"]))
+
+# Every project gets the same full-width plate, in this order.
+FEATURES = [("sportgen", SPORTGEN), ("kvali", KVALI), ("zoytoy", ZOYTOY), ("artisser", ARTISSER), ("fixmob", FIXMOB),
+            ("densi", DENSI), ("fitfactory", FITFACTORY), ("fincotime", FINCOTIME), ("overtap", OVERTAP)]
 
 ABOUT_BODY = "From GLSL shaders and scroll-driven scenes to Postgres schemas and multi-tenant SaaS architecture."
 STATS = [("8", "", "apps in the SportGen ecosystem"),
@@ -937,7 +980,7 @@ BENCH = [
 
 HEADERS = [
     ("about", "01", "About", "THE SHORT VERSION"),
-    ("work", "02", "Selected work", "3 FEATURED · 6 MORE SHIPPED · 3 IN PROGRESS"),
+    ("work", "02", "Selected work", f"{len(FEATURES)} PROJECTS · 3 MORE IN PROGRESS"),
     ("how", "03", "How I work", "4 PRINCIPLES"),
     ("toolkit", "04", "Toolkit", "GROUPED BY LAYER"),
     ("path", "05", "Path", "OPERATOR · MENTOR · INSTRUCTOR"),
@@ -991,10 +1034,7 @@ def plates(theme):
         "hero": lambda: hero(theme),
         "about": lambda: about(theme),
         **{f"h-{h[0]}": (lambda h=h: header(theme, *h)) for h in HEADERS},
-        "card-sportgen": lambda: feature(theme, "sportgen", SPORTGEN),
-        "card-kvali": lambda: feature(theme, "kvali", KVALI),
-        "card-zoytoy": lambda: feature(theme, "zoytoy", ZOYTOY),
-        **{f"card-{k}": (lambda k=k, d=d: card(theme, k, d)) for k, d in CARDS.items()},
+        **{f"card-{k}": (lambda k=k, d=d: feature(theme, k, d)) for k, d in FEATURES},
         "bench": lambda: bench(theme),
         "how": lambda: how(theme),
         "toolkit": lambda: toolkit(theme),
@@ -1010,7 +1050,7 @@ def pic(name, alt, width="100%", href=None, indent="  "):
     """<picture> that swaps the dark and light plate with GitHub's theme."""
     img = (f'<picture><source media="(prefers-color-scheme: dark)" srcset="assets/{name}-dark.svg">'
            f'<img src="assets/{name}-light.svg" width="{width}" alt="{alt}"></picture>')
-    return f'{indent}<a href="{href}">{img}</a>' if href else f"{indent}{img}"
+    return f'{indent}<a href="{esc(href)}">{img}</a>' if href else f"{indent}{img}"
 
 
 def esc(s):
@@ -1033,10 +1073,6 @@ def readme():
     def feat(key, d):
         return f'<p>\n{pic(f"card-{key}", esc(d["title"] + " — " + d["tagline"] + " " + d.get("extra", "")).strip(), href=d["url"])}\n</p>'
 
-    def pair(a, b):
-        rows = [pic(f"card-{k}", esc(f'{CARDS[k]["title"]} — {CARDS[k]["tagline"]}'), "49%", CARDS[k]["url"]) for k in (a, b)]
-        return '<p align="center">\n' + "\n".join(rows) + "\n</p>"
-
     stats = stats_text()
     out = [
         "<!--\n  Every visual below lives in /assets and is generated by design/build.py\n"
@@ -1047,8 +1083,7 @@ def readme():
         section("about"),
         f'<p>\n{pic("about", esc(f"I design interfaces — and build everything behind them. {ABOUT_BODY} {stats}."))}\n</p>',
         section("work"),
-        feat("sportgen", SPORTGEN), feat("kvali", KVALI), feat("zoytoy", ZOYTOY),
-        pair("artisser", "fixmob"), pair("densi", "fitfactory"), pair("fincotime", "overtap"),
+        *[feat(k, d) for k, d in FEATURES],
         "<p>\n" + pic("bench", esc("In progress — " + " ".join(f'{b["title"]}: {b["body"]} ({", ".join(b["stack"])}).' for b in BENCH))) + "\n</p>",
         section("how"),
         "<p>\n" + pic("how", esc(" ".join(f"{a.replace('→', 'to')}: {b}" for a, b, _ in HOW))) + "\n</p>",
